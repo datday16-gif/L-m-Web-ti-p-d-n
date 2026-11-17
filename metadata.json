@@ -1,0 +1,6 @@
+{
+  "name": "Cổng Hướng Dẫn TTHC Giấy Phép Lái Xe - CSGT Đà Nẵng",
+  "description": "Cổng thông tin hướng dẫn thủ tục hành chính về Giấy phép lái xe - Phòng Cảnh sát giao thông, Công an thành phố Đà Nẵng.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
