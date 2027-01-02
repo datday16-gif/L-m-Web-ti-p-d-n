@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Lock,
   LogOut,
   Plus,
   Edit3,
@@ -15,7 +14,6 @@ import {
   AlertTriangle,
   Upload,
   RefreshCcw,
-  Save,
   X,
   ShieldAlert,
   Newspaper,
@@ -40,7 +38,11 @@ import {
   FileCheck2,
   Search,
   Globe,
+  Share2,
+  Hospital,
 } from 'lucide-react';
+import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { auth, googleProvider } from '../lib/firebase';
 import type {
   AdminRole,
   AdminUser,
@@ -53,11 +55,11 @@ import type {
   PasscodeAccountRecord,
   PortalConfig,
   Procedure,
-  ProcedureForm,
   UploadedFileMeta,
 } from '../types';
 import {
   answerAdminInquiry,
+  clearPasscodeOverrides,
   createAdminArticle,
   createAdminFaq,
   createAdminLegalDoc,
@@ -72,7 +74,6 @@ import {
   fetchAdminArticles,
   fetchAdminFaqs,
   fetchAdminFiles,
-  fetchAdminForms,
   fetchAdminInquiries,
   fetchAdminLegalDocs,
   fetchAdminPortalConfig,
@@ -80,12 +81,15 @@ import {
   fetchAuditLogs,
   fetchCurrentOfficer,
   fetchPasscodeAccounts,
+  fetchPasscodeOverrides,
+  fetchSetupStatus,
   getStoredAdminToken,
   loginWithPasscode,
   logoutOfficer,
   registerUnauthorizedHandler,
   resetDefaultData,
   setStoredAdminToken,
+  setupFirstAdmin,
   toggleAdminLegalDocStatus,
   toggleAdminProcedureVisibility,
   updateAdminArticle,
@@ -95,11 +99,43 @@ import {
   updatePasscodeAccount,
   uploadAdminFiles,
 } from '../services/api';
+import {
+  answerInquiryInFirestore,
+  createArticleInFirestore,
+  createFaqInFirestore,
+  createLegalDocInFirestore,
+  createOfficerInFirestore,
+  createProcedureInFirestore,
+  deleteArticleInFirestore,
+  deleteFaqInFirestore,
+  deleteLegalDocInFirestore,
+  deleteOfficerInFirestore,
+  deleteProcedureInFirestore,
+  resolveAdminOfficerFromFirebaseUser,
+  resetAllDefaultDataInFirestore,
+  seedFirestoreDefaultsIfNeeded,
+  subscribeAdminArticles,
+  subscribeAdminAuditLogs,
+  subscribeAdminFaqs,
+  subscribeAdminInquiries,
+  subscribeAdminLegalDocs,
+  subscribeAdminProcedures,
+  subscribePublicPortalConfig,
+  syncPasscodeOverridesToFirestore,
+  toggleProcedureVisibilityInFirestore,
+  updateArticleInFirestore,
+  updateFaqInFirestore,
+  updateLegalDocInFirestore,
+  updateOfficerInFirestore,
+  updateProcedureInFirestore,
+} from '../services/firestorePortal';
 import { DEFAULT_PORTAL_CONFIG, mergePortalConfig } from '../data/portalConfigDefaults';
 import { useToast } from './ToastProvider';
 import { ConfirmDialog } from './ConfirmDialog';
 import { AdminPortalConfigTab, type ConfigSubTab } from './AdminPortalConfigTab';
+import { AdminDirectoriesTab } from './AdminDirectoriesTab';
 import { AdminProcedureEditorModal } from './AdminProcedureEditorModal';
+import { copyShareLink } from '../utils/shareLink';
 
 interface AdminPortalProps {
   onNavigateCitizen: () => void;
@@ -112,6 +148,7 @@ type AdminTab =
   | 'faqs'
   | 'articles'
   | 'categories'
+  | 'directories'
   | 'media'
   | 'passcodes'
   | 'settings'
@@ -140,17 +177,34 @@ function formatViDateTime(iso: string | null): string {
   return d.toLocaleString('vi-VN');
 }
 
+function generateRandomPasscode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const buf = new Uint32Array(12);
+  crypto.getRandomValues(buf);
+  let suffix = '';
+  for (let i = 0; i < buf.length; i++) {
+    suffix += chars.charAt(buf[i] % chars.length);
+  }
+  return `CSGT-${suffix}`;
+}
+
 export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) => {
   const { showToast } = useToast();
 
-  // Auth State
+  // Dual Auth State (Passcode-only OR Firebase Google Admin)
   const [currentUser, setCurrentUser] = useState<AdminUser | null>(null);
+  const [authMode, setAuthMode] = useState<'firebase' | 'passcode' | null>(null);
   const [isCheckingSession, setIsCheckingSession] = useState(true);
-  const [passcodeInput, setPasscodeInput] = useState('');
-  const [showPasscode, setShowPasscode] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [showPasscodeInput, setShowPasscodeInput] = useState(false);
   const [loginError, setLoginError] = useState('');
-  const [showSeedHelper, setShowSeedHelper] = useState(false);
+  const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
+  const [setupName, setSetupName] = useState('');
+  const [setupRank, setSetupRank] = useState('');
+  const [setupPasscode, setSetupPasscode] = useState('');
+  const [setupConfirm, setSetupConfirm] = useState('');
+  const justSignedInRef = React.useRef(false);
 
   // Workspace Data State
   const [adminTab, setAdminTab] = useState<AdminTab>(() => {
@@ -162,6 +216,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isLoadingData, setIsLoadingData] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   const [articles, setArticles] = useState<Article[]>([]);
   const [procedures, setProcedures] = useState<Procedure[]>([]);
@@ -172,7 +227,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [portalConfig, setPortalConfig] = useState<PortalConfig>(DEFAULT_PORTAL_CONFIG);
   const [configInitialSubTab, setConfigInitialSubTab] = useState<ConfigSubTab | undefined>(undefined);
-  const [adminForms, setAdminForms] = useState<ProcedureForm[]>([]);
   const [uploadedFiles, setUploadedFiles] = useState<UploadedFileMeta[]>([]);
   const [mediaFilter, setMediaFilter] = useState<'all' | 'image' | 'document'>('all');
   const [isUploadingLibraryFiles, setIsUploadingLibraryFiles] = useState(false);
@@ -242,7 +296,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
   const [inquiryAnswerText, setInquiryAnswerText] = useState('');
   const [publishInquiryToFaq, setPublishInquiryToFaq] = useState(true);
 
-  // Passcode Account Creation & Reset State
+  // Officer RBAC Account Creation & Passcode Reveal State (Passcode-only, zero Gmail required)
   const [newAccountForm, setNewAccountForm] = useState({
     name: '',
     rank: 'Thiếu tá',
@@ -250,104 +304,279 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
     passcode: '',
   });
   const [isCreatingAccount, setIsCreatingAccount] = useState(false);
+  const [revealedPasscodeModal, setRevealedPasscodeModal] = useState<{
+    title: string;
+    officerLabel: string;
+    roleLabel: string;
+    passcode: string;
+  } | null>(null);
   const [resetPasscodeTarget, setResetPasscodeTarget] = useState<PasscodeAccountRecord | null>(null);
   const [resetPasscodeValue, setResetPasscodeValue] = useState('');
+  const [isResettingPasscode, setIsResettingPasscode] = useState(false);
 
   // Confirm Dialog State
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [isConfirmRunning, setIsConfirmRunning] = useState(false);
 
-  const loadWorkspaceData = useCallback(async (userRole: AdminRole) => {
+  const refreshMediaLibrary = useCallback(async () => {
+    try {
+      const filesList = await fetchAdminFiles();
+      setUploadedFiles(filesList);
+    } catch {
+      // Binary file store is auxiliary; content still loads cleanly
+    }
+  }, []);
+
+  const refreshPasscodeAccounts = useCallback(async () => {
+    try {
+      const accounts = await fetchPasscodeAccounts();
+      setPasscodes(accounts);
+    } catch {
+      // Non-admin roles or transient network error
+    }
+  }, []);
+
+  const loadPasscodeModeData = useCallback(async (officer: AdminUser) => {
     setIsLoadingData(true);
     setDataError(null);
     try {
-      const [arts, procs, docs, faqList, inqList, logs, cfg, formList, filesList] =
-        await Promise.all([
-          fetchAdminArticles(),
-          fetchAdminProcedures(),
-          fetchAdminLegalDocs(),
-          fetchAdminFaqs(),
-          fetchAdminInquiries(),
-          fetchAuditLogs(),
-          fetchAdminPortalConfig(),
-          fetchAdminForms(),
-          fetchAdminFiles(),
-        ]);
+      const [arts, procs, docs, faqList, inqs, cfg, logs, filesList] = await Promise.all([
+        fetchAdminArticles(),
+        fetchAdminProcedures(),
+        fetchAdminLegalDocs(),
+        fetchAdminFaqs(),
+        officer.role === 'admin' || officer.role === 'editor'
+          ? fetchAdminInquiries()
+          : Promise.resolve([] as CitizenInquiry[]),
+        fetchAdminPortalConfig(),
+        officer.role === 'admin'
+          ? fetchAuditLogs()
+          : Promise.resolve([] as AuditLog[]),
+        fetchAdminFiles().catch(() => [] as UploadedFileMeta[]),
+      ]);
       setArticles(arts);
       setProcedures(procs);
       setLegalDocs(docs);
       setFaqs(faqList);
-      setInquiries(inqList);
-      setAuditLogs(logs);
+      setInquiries(inqs);
       setPortalConfig(mergePortalConfig(cfg));
-      setAdminForms(formList);
+      setAuditLogs(logs);
       setUploadedFiles(filesList);
 
-      if (userRole === 'admin') {
-        const accs = await fetchPasscodeAccounts();
-        setPasscodes(accs);
+      if (officer.role === 'admin') {
+        const accounts = await fetchPasscodeAccounts();
+        setPasscodes(accounts);
       } else {
         setPasscodes([]);
       }
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Không thể kết nối cơ sở dữ liệu máy chủ.';
+      const msg = err instanceof Error ? err.message : 'Không thể tải dữ liệu quản trị từ máy chủ.';
       setDataError(msg);
-      showToast('error', 'Lỗi đồng bộ dữ liệu quản trị', msg);
     } finally {
       setIsLoadingData(false);
     }
-  }, [showToast]);
+  }, []);
 
-  // Register global 401 handler (immediate kickout if passcode revoked)
+  // Register 401 handler for expired Passcode tokens
   useEffect(() => {
     registerUnauthorizedHandler(() => {
-      setCurrentUser(null);
-      setLoginError('Phiên làm việc hết hạn hoặc tài khoản Passcode đã bị thu hồi quyền truy cập.');
-      showToast('warning', 'Phiên đăng nhập kết thúc', 'Vui lòng xác thực lại bằng mã Passcode.');
+      if (authMode === 'passcode') {
+        setCurrentUser(null);
+        setAuthMode(null);
+        setLoginError('Phiên Passcode đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại.');
+      }
     });
+  }, [authMode]);
+
+  // Listen to Firebase Auth state OR restore Passcode Bearer session
+  useEffect(() => {
+    let active = true;
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (!active) return;
+
+      if (!fbUser) {
+        const storedToken = getStoredAdminToken();
+        if (storedToken) {
+          setIsCheckingSession(true);
+          try {
+            const officer = await fetchCurrentOfficer();
+            if (!active) return;
+            setCurrentUser(officer);
+            setAuthMode('passcode');
+            setLoginError('');
+          } catch {
+            if (!active) return;
+            setStoredAdminToken(null);
+            setCurrentUser(null);
+            setAuthMode(null);
+          } finally {
+            if (active) setIsCheckingSession(false);
+          }
+          return;
+        }
+
+        setCurrentUser(null);
+        setAuthMode(null);
+        setIsCheckingSession(false);
+        return;
+      }
+
+      setIsCheckingSession(true);
+      try {
+        const officer = await resolveAdminOfficerFromFirebaseUser(fbUser);
+        if (!active) return;
+        if (!officer) {
+          setLoginError(
+            'Tài khoản Google này chưa được cấp quyền quản trị hoặc chưa xác minh email. Vui lòng sử dụng Passcode cán bộ hoặc liên hệ Quản trị viên.'
+          );
+          await signOut(auth);
+          setCurrentUser(null);
+          setAuthMode(null);
+          return;
+        }
+        await seedFirestoreDefaultsIfNeeded(fbUser);
+
+        // Flush any pending edits made by Passcode-only officers into Cloud Firestore
+        try {
+          const overrides = await fetchPasscodeOverrides();
+          const hasDirty = Object.values(overrides.flags || {}).some(Boolean);
+          if (hasDirty) {
+            if (overrides.flags.articles) {
+              try {
+                overrides.articles = await fetchAdminArticles();
+              } catch {
+                // fallback to published articles already in overrides
+              }
+            }
+            await syncPasscodeOverridesToFirestore(overrides, officer);
+            await clearPasscodeOverrides();
+          }
+        } catch {
+          // Ignore auxiliary override sync errors
+        }
+
+        if (!active) return;
+        setStoredAdminToken(null);
+        setCurrentUser(officer);
+        setAuthMode('firebase');
+        setLoginError('');
+        if (justSignedInRef.current) {
+          justSignedInRef.current = false;
+          showToast(
+            'success',
+            'Đăng nhập thành công',
+            `Xin chào ${officer.name} (${officer.roleLabel})`
+          );
+        }
+      } catch (err) {
+        if (!active) return;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Không thể xác thực tài khoản quản trị Firebase.';
+        setLoginError(msg);
+        setCurrentUser(null);
+        setAuthMode(null);
+      } finally {
+        if (active) setIsCheckingSession(false);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [showToast]);
 
-  // Check existing token session on mount
+  // Check whether first-run admin passcode setup is available when logged out
   useEffect(() => {
-    const token = getStoredAdminToken();
-    if (!token) {
-      setIsCheckingSession(false);
-      return;
-    }
-
-    fetchCurrentOfficer()
-      .then((user) => {
-        setCurrentUser(user);
-        loadWorkspaceData(user.role);
+    if (currentUser) return;
+    let active = true;
+    fetchSetupStatus()
+      .then((needed) => {
+        if (active) setNeedsAdminSetup(needed);
       })
       .catch(() => {
-        setStoredAdminToken(null);
-        setCurrentUser(null);
-      })
-      .finally(() => {
-        setIsCheckingSession(false);
+        if (active) setNeedsAdminSetup(false);
       });
-  }, [loadWorkspaceData]);
-
-  // Real-time SSE sync inside Admin Portal
-  useEffect(() => {
-    if (!currentUser) return;
-    const es = new EventSource('/api/events');
-    es.onmessage = (event) => {
-      try {
-        const parsed = JSON.parse(event.data);
-        if (parsed.type === 'sync') {
-          loadWorkspaceData(currentUser.role);
-        }
-      } catch {
-        // ignore parse errors
-      }
-    };
     return () => {
-      es.close();
+      active = false;
     };
-  }, [currentUser, loadWorkspaceData]);
+  }, [currentUser]);
+
+  // Real-time Subscriptions (Firebase Mode -> Firestore + Passcode API; Passcode Mode -> Express API + SSE)
+  useEffect(() => {
+    if (!currentUser || !authMode) return;
+
+    if (authMode === 'passcode') {
+      void loadPasscodeModeData(currentUser);
+      const es = new EventSource('/api/events');
+      es.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data) as { type?: string };
+          if (msg.type === 'sync') {
+            void loadPasscodeModeData(currentUser);
+          }
+        } catch {
+          // ignore keepalive/malformed event
+        }
+      };
+      return () => {
+        es.close();
+      };
+    }
+
+    setIsLoadingData(true);
+    setDataError(null);
+    const loaded = new Set<string>();
+    const markReady = (k: string) => {
+      loaded.add(k);
+      if (loaded.size >= 2) setIsLoadingData(false);
+    };
+
+    const unsubs = [
+      subscribePublicPortalConfig((cfg) => {
+        setPortalConfig(mergePortalConfig(cfg));
+        markReady('config');
+      }),
+      subscribeAdminProcedures((procs) => {
+        setProcedures(procs);
+        markReady('procedures');
+      }),
+      subscribeAdminArticles((arts) => {
+        setArticles(arts);
+        markReady('articles');
+      }),
+      subscribeAdminLegalDocs((docs) => {
+        setLegalDocs(docs);
+        markReady('legalDocs');
+      }),
+      subscribeAdminFaqs((faqList) => {
+        setFaqs(faqList);
+        markReady('faqs');
+      }),
+      subscribeAdminInquiries((inqList) => {
+        setInquiries(inqList);
+        markReady('inquiries');
+      }),
+      subscribeAdminAuditLogs((logs) => {
+        setAuditLogs(logs);
+        markReady('logs');
+      }),
+    ];
+
+    if (currentUser.role === 'admin') {
+      void refreshPasscodeAccounts();
+    } else {
+      setPasscodes([]);
+    }
+
+    void refreshMediaLibrary();
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [currentUser, authMode, reloadNonce, refreshMediaLibrary, refreshPasscodeAccounts, loadPasscodeModeData]);
 
   // Support deep-link /admin/procedures/:slug to open a dedicated procedure page directly
   useEffect(() => {
@@ -363,24 +592,96 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
     }
   }, [procedures, editingProc]);
 
-  const handleLoginSubmit = async (e: React.FormEvent) => {
+  const handlePasscodeLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!passcodeInput.trim() || isLoggingIn) return;
+    if (isLoggingIn) return;
+    const cleanCode = passcodeInput.trim();
+    if (!cleanCode) {
+      setLoginError('Vui lòng nhập mã Passcode cán bộ.');
+      return;
+    }
     setLoginError('');
     setIsLoggingIn(true);
-
     try {
-      const { user } = await loginWithPasscode(passcodeInput.trim());
-      setCurrentUser(user);
+      const res = await loginWithPasscode(cleanCode);
+      setAuthMode('passcode');
+      setCurrentUser(res.user);
       setPasscodeInput('');
       showToast(
         'success',
         'Đăng nhập thành công',
-        `Xin chào ${user.rank} ${user.name} (${user.roleLabel})`
+        `Xin chào ${res.user.rank} ${res.user.name} (${res.user.roleLabel})`
       );
-      await loadWorkspaceData(user.role);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Xác thực Passcode thất bại.';
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Mã Passcode không chính xác hoặc đã bị thu hồi.';
+      setLoginError(msg);
+      showToast('error', 'Đăng nhập thất bại', msg);
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleFirstAdminSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isLoggingIn) return;
+    const cleanName = setupName.trim();
+    const cleanRank = setupRank.trim();
+    const cleanCode = setupPasscode.trim();
+    if (!cleanName || !cleanRank) {
+      setLoginError('Vui lòng nhập đầy đủ Họ tên và Cấp bậc cán bộ quản trị.');
+      return;
+    }
+    if (cleanCode.length < 8) {
+      setLoginError('Mã Passcode quản trị mới phải có tối thiểu 8 ký tự.');
+      return;
+    }
+    if (cleanCode !== setupConfirm.trim()) {
+      setLoginError('Hai lần nhập mã Passcode chưa khớp nhau.');
+      return;
+    }
+    setLoginError('');
+    setIsLoggingIn(true);
+    try {
+      const res = await setupFirstAdmin({
+        name: cleanName,
+        rank: cleanRank,
+        passcode: cleanCode,
+      });
+      setNeedsAdminSetup(false);
+      setSetupPasscode('');
+      setSetupConfirm('');
+      setAuthMode('passcode');
+      setCurrentUser(res.user);
+      showToast(
+        'success',
+        'Đã thiết lập Quản trị viên',
+        `Tài khoản ${res.user.rank} ${res.user.name} đã sẵn sàng.`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Không thể thiết lập tài khoản Quản trị viên.';
+      setLoginError(msg);
+      showToast('error', 'Thiết lập thất bại', msg);
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    if (isLoggingIn) return;
+    setLoginError('');
+    setIsLoggingIn(true);
+    justSignedInRef.current = true;
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      justSignedInRef.current = false;
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Đăng nhập Google thất bại. Vui lòng thử lại.';
       setLoginError(msg);
       showToast('error', 'Đăng nhập thất bại', msg);
     } finally {
@@ -389,8 +690,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
   };
 
   const handleLogout = async () => {
-    await logoutOfficer();
+    if (authMode === 'firebase') {
+      await signOut(auth);
+    } else {
+      await logoutOfficer();
+    }
     setCurrentUser(null);
+    setAuthMode(null);
     setEditingProc(null);
     setIsAddingProc(false);
     setAdminTab('overview');
@@ -480,7 +786,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
 
   const handleSaveArticle = async (e: React.FormEvent, overrideStatus?: ArticleStatus) => {
     e.preventDefault();
-    if (!editingArticle || !canEdit || isSavingArticle) return;
+    if (!editingArticle || !canEdit || !currentUser || isSavingArticle) return;
     const finalStatus = overrideStatus || editingArticle.status;
     setIsSavingArticle(true);
 
@@ -496,15 +802,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
         attachments: editingArticle.attachments,
       };
 
-      if (editingArticle.id) {
-        await updateAdminArticle(editingArticle.id, payload);
+      if (authMode === 'passcode') {
+        if (editingArticle.id) {
+          await updateAdminArticle(editingArticle.id, payload);
+        } else {
+          await createAdminArticle(payload);
+        }
+        await loadPasscodeModeData(currentUser);
+        showToast(
+          'success',
+          finalStatus === 'published' ? 'Đã xuất bản bài viết' : 'Đã lưu bản nháp bài viết',
+          'Thay đổi đã được lưu và đồng bộ ngay lên Cổng thông tin.'
+        );
+      } else if (editingArticle.id) {
+        const existing = articles.find((a) => a.id === editingArticle.id);
+        await updateArticleInFirestore(
+          editingArticle.id,
+          { ...payload, existingPublishedAt: existing?.publishedAt ?? null },
+          currentUser
+        );
         showToast(
           'success',
           finalStatus === 'published' ? 'Đã cập nhật & xuất bản bài viết' : 'Đã lưu bản nháp bài viết',
-          'Dữ liệu đã được đồng bộ lên Cổng thông tin người dân.'
+          'Dữ liệu đã được đồng bộ lên Cloud Firestore & Cổng thông tin người dân.'
         );
       } else {
-        await createAdminArticle(payload);
+        await createArticleInFirestore(payload, currentUser);
         showToast(
           'success',
           finalStatus === 'published' ? 'Đã xuất bản bài viết mới' : 'Đã lưu bản nháp mới',
@@ -515,7 +838,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
       }
       setEditingArticle(null);
       setUploadError(null);
-      if (currentUser) await loadWorkspaceData(currentUser.role);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Đăng/cập nhật bài viết thất bại.';
       showToast('error', 'Thao tác bài viết thất bại', msg);
@@ -525,25 +847,43 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
   };
 
   const handleQuickToggleArticleStatus = async (art: Article) => {
-    if (!canEdit) return;
+    if (!canEdit || !currentUser) return;
     const nextStatus: ArticleStatus = art.status === 'published' ? 'draft' : 'published';
     try {
-      await updateAdminArticle(art.id, {
-        title: art.title,
-        category: art.category,
-        excerpt: art.excerpt,
-        content: art.content,
-        status: nextStatus,
-        isPinned: art.isPinned,
-        images: art.images,
-        attachments: art.attachments,
-      });
+      if (authMode === 'passcode') {
+        await updateAdminArticle(art.id, {
+          title: art.title,
+          category: art.category,
+          excerpt: art.excerpt,
+          content: art.content,
+          status: nextStatus,
+          isPinned: art.isPinned,
+          images: art.images,
+          attachments: art.attachments,
+        });
+        await loadPasscodeModeData(currentUser);
+      } else {
+        await updateArticleInFirestore(
+          art.id,
+          {
+            title: art.title,
+            category: art.category,
+            excerpt: art.excerpt,
+            content: art.content,
+            status: nextStatus,
+            isPinned: art.isPinned,
+            images: art.images,
+            attachments: art.attachments,
+            existingPublishedAt: art.publishedAt ?? null,
+          },
+          currentUser
+        );
+      }
       showToast(
         'success',
         nextStatus === 'published' ? 'Đã xuất bản công khai' : 'Đã thu hồi về bản nháp',
         art.title
       );
-      if (currentUser) await loadWorkspaceData(currentUser.role);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể thay đổi trạng thái bài viết.';
       showToast('error', 'Thao tác thất bại', msg);
@@ -551,7 +891,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
   };
 
   const handleDeleteArticle = (art: Article) => {
-    if (!canEdit) return;
+    if (!canEdit || !currentUser) return;
     openConfirm({
       title: 'Xác nhận xóa bài viết',
       message: `Đồng chí có chắc chắn muốn xóa vĩnh viễn bài viết "${art.title}"? Bài viết sẽ bị gỡ ngay lập tức khỏi Cổng thông tin người dân.`,
@@ -559,9 +899,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
       variant: 'danger',
       action: async () => {
         try {
-          await deleteAdminArticle(art.id);
+          if (authMode === 'passcode') {
+            await deleteAdminArticle(art.id);
+            await loadPasscodeModeData(currentUser);
+          } else {
+            await deleteArticleInFirestore(art, currentUser);
+          }
           showToast('success', 'Đã xóa bài viết', art.title);
-          if (currentUser) await loadWorkspaceData(currentUser.role);
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Không thể xóa bài viết.';
           showToast('error', 'Xóa bài viết thất bại', msg);
@@ -595,7 +939,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
       categoryLabel: 'Thủ tục mới',
       targetAudience: ['Công dân đủ điều kiện theo quy định'],
       conditions: ['Đáp ứng tiêu chuẩn theo quy định Bộ Công an'],
-      dossier: [{ id: 'd-new-1', name: 'Đơn đề nghị theo mẫu', isOriginal: true, isCopy: false }],
+      dossier: [{ id: 'd-new-1', name: 'Thẻ Căn cước / CCCD bản chính đối chiếu', isOriginal: true, isCopy: false }],
       dossierCount: '01 bộ',
       executionMethod: {
         online: 'Nộp qua Cổng DVC Bộ Công an',
@@ -648,18 +992,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
   };
 
   const handleToggleProcedureVisibility = async (proc: Procedure) => {
-    if (!canEdit) return;
+    if (!canEdit || !currentUser) return;
     try {
-      const updated = await toggleAdminProcedureVisibility(proc.id);
+      if (authMode === 'passcode') {
+        await toggleAdminProcedureVisibility(proc.id);
+        await loadPasscodeModeData(currentUser);
+      } else {
+        const idx = procedures.findIndex((p) => p.id === proc.id);
+        const sortOrder = idx >= 0 ? idx + 1 : procedures.length + 1;
+        await toggleProcedureVisibilityInFirestore(proc, sortOrder, currentUser);
+      }
       if (editingProc && editingProc.id === proc.id) {
-        setEditingProc({ ...editingProc, isHidden: updated.isHidden });
+        setEditingProc({ ...editingProc, isHidden: !proc.isHidden });
       }
       showToast(
         'success',
         proc.isHidden ? 'Đã hiển thị thủ tục' : 'Đã ẩn thủ tục',
         proc.title
       );
-      if (currentUser) await loadWorkspaceData(currentUser.role);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể cập nhật trạng thái thủ tục.';
       showToast('error', 'Thao tác thất bại', msg);
@@ -668,11 +1018,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
 
   const handleSaveProcedure = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingProc || !canEdit || isSavingProc) return;
+    if (!editingProc || !canEdit || !currentUser || isSavingProc) return;
     setIsSavingProc(true);
     try {
-      if (isAddingProc) {
-        const saved = await createAdminProcedure(editingProc);
+      if (authMode === 'passcode') {
+        const saved = isAddingProc
+          ? await createAdminProcedure(editingProc)
+          : await updateAdminProcedure(editingProc.id, editingProc);
+        await loadPasscodeModeData(currentUser);
+        showToast(
+          'success',
+          isAddingProc ? 'Đã thêm thủ tục mới' : 'Đã lưu thay đổi thủ tục',
+          saved.title
+        );
+        setEditingProc(saved);
+        if (isAddingProc) {
+          setIsAddingProc(false);
+          if (typeof window !== 'undefined') {
+            window.history.replaceState({}, '', `/admin/procedures/${encodeURIComponent(saved.slug)}`);
+          }
+        }
+      } else if (isAddingProc) {
+        const saved = await createProcedureInFirestore(
+          editingProc,
+          procedures.length + 1,
+          currentUser
+        );
         showToast('success', 'Đã thêm thủ tục mới', saved.title);
         setEditingProc(saved);
         setIsAddingProc(false);
@@ -680,11 +1051,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
           window.history.replaceState({}, '', `/admin/procedures/${encodeURIComponent(saved.slug)}`);
         }
       } else {
-        const saved = await updateAdminProcedure(editingProc.id, editingProc);
+        const idx = procedures.findIndex((p) => p.id === editingProc.id);
+        const sortOrder = idx >= 0 ? idx + 1 : procedures.length + 1;
+        const saved = await updateProcedureInFirestore(
+          editingProc.id,
+          editingProc,
+          sortOrder,
+          currentUser
+        );
         showToast('success', 'Đã lưu thay đổi thủ tục', saved.title);
         setEditingProc(saved);
       }
-      if (currentUser) await loadWorkspaceData(currentUser.role);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể lưu thông tin thủ tục.';
       showToast('error', 'Lưu thủ tục thất bại', msg);
@@ -694,7 +1071,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
   };
 
   const handleDeleteProcedure = (proc: Procedure) => {
-    if (!isAdmin) return;
+    if (!isAdmin || !currentUser) return;
     openConfirm({
       title: 'Xác nhận xóa thủ tục hành chính',
       message: `Đồng chí có chắc chắn muốn xóa thủ tục "${proc.title}" khỏi hệ thống?`,
@@ -702,12 +1079,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
       variant: 'danger',
       action: async () => {
         try {
-          await deleteAdminProcedure(proc.id);
+          if (authMode === 'passcode') {
+            await deleteAdminProcedure(proc.id);
+            await loadPasscodeModeData(currentUser);
+          } else {
+            await deleteProcedureInFirestore(proc, currentUser);
+          }
           if (editingProc && editingProc.id === proc.id) {
             closeProcedurePage();
           }
           showToast('success', 'Đã xóa thủ tục', proc.title);
-          if (currentUser) await loadWorkspaceData(currentUser.role);
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Không thể xóa thủ tục.';
           showToast('error', 'Xóa thất bại', msg);
@@ -726,7 +1107,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
     try {
       const uploaded = await uploadAdminFiles(files);
       showToast('success', `Đã tải lên ${uploaded.length} tệp tin mới`);
-      if (currentUser) await loadWorkspaceData(currentUser.role);
+      await refreshMediaLibrary();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể tải tệp tin lên máy chủ.';
       showToast('error', 'Tải tệp thất bại', msg);
@@ -747,7 +1128,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
         try {
           await deleteAdminFile(file.id);
           showToast('success', 'Đã xóa tệp tin', file.originalName);
-          if (currentUser) await loadWorkspaceData(currentUser.role);
+          await refreshMediaLibrary();
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Không thể xóa tệp tin.';
           showToast('error', 'Xóa thất bại', msg);
@@ -829,7 +1210,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
 
   const handleSaveLegalDoc = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEdit || isSavingDoc) return;
+    if (!canEdit || !currentUser || isSavingDoc) return;
     setIsSavingDoc(true);
     try {
       const highlights = newDoc.highlightsText
@@ -851,11 +1232,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
         downloadName: newDoc.downloadName,
       };
 
-      if (editingDocId) {
-        await updateAdminLegalDoc(editingDocId, docPayload);
+      if (authMode === 'passcode') {
+        if (editingDocId) {
+          await updateAdminLegalDoc(editingDocId, docPayload);
+          showToast('success', 'Đã cập nhật văn bản pháp luật', docPayload.number);
+        } else {
+          await createAdminLegalDoc(docPayload);
+          showToast('success', 'Đã ban hành văn bản pháp luật', docPayload.number);
+        }
+        await loadPasscodeModeData(currentUser);
+      } else if (editingDocId) {
+        const idx = legalDocs.findIndex((d) => d.id === editingDocId);
+        const sortOrder = idx >= 0 ? idx + 1 : legalDocs.length + 1;
+        await updateLegalDocInFirestore(editingDocId, docPayload, sortOrder, currentUser);
         showToast('success', 'Đã cập nhật văn bản pháp luật', docPayload.number);
       } else {
-        await createAdminLegalDoc(docPayload);
+        await createLegalDocInFirestore(docPayload, legalDocs.length + 1, currentUser);
         showToast('success', 'Đã ban hành văn bản pháp luật', docPayload.number);
       }
       setIsAddingDoc(false);
@@ -871,7 +1263,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
         summary: '',
         highlightsText: '',
       });
-      if (currentUser) await loadWorkspaceData(currentUser.role);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể lưu văn bản pháp luật.';
       showToast('error', 'Lưu văn bản thất bại', msg);
@@ -880,30 +1271,48 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
     }
   };
 
-  const handleToggleDocStatus = async (doc: LegalDocument) => {
-    if (!canEdit) return;
+  const handleToggleDocStatus = async (docItem: LegalDocument) => {
+    if (!canEdit || !currentUser) return;
+    const nextStatus: LegalDocument['status'] =
+      docItem.status === 'Còn hiệu lực' ? 'Hết hiệu lực' : 'Còn hiệu lực';
     try {
-      const updated = await toggleAdminLegalDocStatus(doc.id);
-      showToast('success', 'Đã đổi trạng thái văn bản', `${doc.number}: ${updated.status}`);
-      if (currentUser) await loadWorkspaceData(currentUser.role);
+      if (authMode === 'passcode') {
+        const updated = await toggleAdminLegalDocStatus(docItem.id);
+        await loadPasscodeModeData(currentUser);
+        showToast('success', 'Đã đổi trạng thái văn bản', `${docItem.number}: ${updated.status}`);
+      } else {
+        const idx = legalDocs.findIndex((d) => d.id === docItem.id);
+        const sortOrder = idx >= 0 ? idx + 1 : legalDocs.length + 1;
+        await updateLegalDocInFirestore(
+          docItem.id,
+          { ...docItem, status: nextStatus },
+          sortOrder,
+          currentUser
+        );
+        showToast('success', 'Đã đổi trạng thái văn bản', `${docItem.number}: ${nextStatus}`);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể đổi trạng thái văn bản.';
       showToast('error', 'Thao tác thất bại', msg);
     }
   };
 
-  const handleDeleteLegalDoc = (doc: LegalDocument) => {
-    if (!isAdmin) return;
+  const handleDeleteLegalDoc = (docItem: LegalDocument) => {
+    if (!isAdmin || !currentUser) return;
     openConfirm({
       title: 'Xác nhận xóa văn bản pháp luật',
-      message: `Xác nhận xóa văn bản số hiệu "${doc.number}" khỏi kho dữ liệu pháp luật?`,
+      message: `Xác nhận xóa văn bản số hiệu "${docItem.number}" khỏi kho dữ liệu pháp luật?`,
       confirmLabel: 'Xóa văn bản',
       variant: 'danger',
       action: async () => {
         try {
-          await deleteAdminLegalDoc(doc.id);
-          showToast('success', 'Đã xóa văn bản pháp luật', doc.number);
-          if (currentUser) await loadWorkspaceData(currentUser.role);
+          if (authMode === 'passcode') {
+            await deleteAdminLegalDoc(docItem.id);
+            await loadPasscodeModeData(currentUser);
+          } else {
+            await deleteLegalDocInFirestore(docItem, currentUser);
+          }
+          showToast('success', 'Đã xóa văn bản pháp luật', docItem.number);
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Không thể xóa văn bản.';
           showToast('error', 'Xóa thất bại', msg);
@@ -939,24 +1348,55 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
 
   const handleSaveFaq = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEdit || !newFaq.question.trim() || !newFaq.answer.trim()) return;
+    if (!canEdit || !currentUser || !newFaq.question.trim() || !newFaq.answer.trim()) return;
     try {
-      if (editingFaqId) {
-        await updateAdminFaq(editingFaqId, {
-          id: editingFaqId,
-          category: newFaq.category,
-          question: newFaq.question.trim(),
-          answer: newFaq.answer.trim(),
-          relatedProcedureSlug: newFaq.relatedProcedureSlug.trim() || undefined,
-        });
+      if (authMode === 'passcode') {
+        if (editingFaqId) {
+          await updateAdminFaq(editingFaqId, {
+            id: editingFaqId,
+            category: newFaq.category,
+            question: newFaq.question.trim(),
+            answer: newFaq.answer.trim(),
+            relatedProcedureSlug: newFaq.relatedProcedureSlug.trim() || undefined,
+          });
+          showToast('success', 'Đã cập nhật câu hỏi thường gặp', newFaq.question);
+        } else {
+          await createAdminFaq({
+            category: newFaq.category,
+            question: newFaq.question.trim(),
+            answer: newFaq.answer.trim(),
+            relatedProcedureSlug: newFaq.relatedProcedureSlug.trim() || undefined,
+          });
+          showToast('success', 'Đã thêm câu hỏi thường gặp', newFaq.question);
+        }
+        await loadPasscodeModeData(currentUser);
+      } else if (editingFaqId) {
+        const idx = faqs.findIndex((f) => f.id === editingFaqId);
+        const sortOrder = idx >= 0 ? idx + 1 : faqs.length + 1;
+        await updateFaqInFirestore(
+          editingFaqId,
+          {
+            id: editingFaqId,
+            category: newFaq.category,
+            question: newFaq.question.trim(),
+            answer: newFaq.answer.trim(),
+            relatedProcedureSlug: newFaq.relatedProcedureSlug.trim() || undefined,
+          },
+          sortOrder,
+          currentUser
+        );
         showToast('success', 'Đã cập nhật câu hỏi thường gặp', newFaq.question);
       } else {
-        await createAdminFaq({
-          category: newFaq.category,
-          question: newFaq.question.trim(),
-          answer: newFaq.answer.trim(),
-          relatedProcedureSlug: newFaq.relatedProcedureSlug.trim() || undefined,
-        });
+        await createFaqInFirestore(
+          {
+            category: newFaq.category,
+            question: newFaq.question.trim(),
+            answer: newFaq.answer.trim(),
+            relatedProcedureSlug: newFaq.relatedProcedureSlug.trim() || undefined,
+          },
+          faqs.length + 1,
+          currentUser
+        );
         showToast('success', 'Đã thêm câu hỏi thường gặp', newFaq.question);
       }
       setIsAddingFaq(false);
@@ -967,7 +1407,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
         answer: '',
         relatedProcedureSlug: '',
       });
-      if (currentUser) await loadWorkspaceData(currentUser.role);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể lưu câu hỏi.';
       showToast('error', 'Lưu FAQ thất bại', msg);
@@ -975,7 +1414,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
   };
 
   const handleDeleteFaq = (faq: FAQItem) => {
-    if (!isAdmin) return;
+    if (!isAdmin || !currentUser) return;
     openConfirm({
       title: 'Xác nhận xóa câu hỏi',
       message: `Xóa câu hỏi "${faq.question}" khỏi danh mục Hỏi đáp công khai?`,
@@ -983,9 +1422,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
       variant: 'danger',
       action: async () => {
         try {
-          await deleteAdminFaq(faq.id);
+          if (authMode === 'passcode') {
+            await deleteAdminFaq(faq.id);
+            await loadPasscodeModeData(currentUser);
+          } else {
+            await deleteFaqInFirestore(faq, currentUser);
+          }
           showToast('success', 'Đã xóa câu hỏi FAQ');
-          if (currentUser) await loadWorkspaceData(currentUser.role);
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Không thể xóa câu hỏi.';
           showToast('error', 'Xóa thất bại', msg);
@@ -996,9 +1439,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
 
   const handleAnswerInquiry = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!answeringInquiry || !inquiryAnswerText.trim() || !canEdit) return;
+    if (!answeringInquiry || !inquiryAnswerText.trim() || !canEdit || !currentUser) return;
     try {
-      await answerAdminInquiry(answeringInquiry.id, inquiryAnswerText.trim(), publishInquiryToFaq);
+      if (authMode === 'passcode') {
+        await answerAdminInquiry(
+          answeringInquiry.id,
+          inquiryAnswerText.trim(),
+          publishInquiryToFaq
+        );
+        await loadPasscodeModeData(currentUser);
+      } else {
+        await answerInquiryInFirestore(
+          answeringInquiry,
+          inquiryAnswerText.trim(),
+          publishInquiryToFaq,
+          currentUser,
+          faqs.length + 1
+        );
+      }
       showToast(
         'success',
         'Đã phản hồi phiếu hỏi đáp',
@@ -1008,7 +1466,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
       );
       setAnsweringInquiry(null);
       setInquiryAnswerText('');
-      if (currentUser) await loadWorkspaceData(currentUser.role);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể lưu câu trả lời.';
       showToast('error', 'Phản hồi thất bại', msg);
@@ -1016,35 +1473,65 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
   };
 
   // =========================================================================
-  // PASSCODE ACCOUNT MANAGEMENT HANDLERS (ADMIN ONLY)
+  // OFFICER RBAC MANAGEMENT HANDLERS (ADMIN ONLY - PASSCODE-ONLY, NO GMAIL)
   // =========================================================================
-  const generateRandomPasscode = () => {
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    let suffix = '';
-    for (let i = 0; i < 6; i++) {
-      suffix += chars[Math.floor(Math.random() * chars.length)];
-    }
-    return `CSGT-${suffix}`;
-  };
-
-  const handleCreatePasscode = async (e: React.FormEvent) => {
+  const handleCreateOfficer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin || isCreatingAccount) return;
+    if (!isAdmin || !currentUser || isCreatingAccount) return;
+
+    const cleanName = newAccountForm.name.trim();
+    const cleanRank = newAccountForm.rank.trim();
+    const rawCode = newAccountForm.passcode.trim();
+    if (!cleanName || !cleanRank) {
+      showToast('error', 'Thiếu thông tin', 'Vui lòng nhập đầy đủ Họ tên và Cấp bậc cán bộ.');
+      return;
+    }
+    if (rawCode && rawCode.length < 6) {
+      showToast('error', 'Passcode quá ngắn', 'Mã Passcode phải có tối thiểu 6 ký tự.');
+      return;
+    }
+
+    const finalPasscode = rawCode || generateRandomPasscode();
     setIsCreatingAccount(true);
     try {
-      const created = await createPasscodeAccount(newAccountForm);
-      showToast(
-        'success',
-        'Đã tạo tài khoản Passcode mới',
-        `${created.rank} ${created.name} (${created.roleLabel})`
-      );
+      const created = await createPasscodeAccount({
+        name: cleanName,
+        rank: cleanRank,
+        role: newAccountForm.role,
+        passcode: finalPasscode,
+      });
+
+      if (authMode === 'firebase') {
+        try {
+          await createOfficerInFirestore(
+            {
+              id: created.id,
+              name: cleanName,
+              rank: cleanRank,
+              role: newAccountForm.role,
+              passcodeHint: created.passcodeHint,
+            },
+            currentUser
+          );
+        } catch {
+          // Passcode account already persisted securely in SQLite DB
+        }
+      }
+
+      await refreshPasscodeAccounts();
+      setRevealedPasscodeModal({
+        title: 'Đã cấp mã Passcode cán bộ mới',
+        officerLabel: `${created.rank} ${created.name}`,
+        roleLabel: created.roleLabel,
+        passcode: finalPasscode,
+      });
       setNewAccountForm({
         name: '',
         rank: 'Thiếu tá',
         role: 'editor',
         passcode: '',
       });
-      if (currentUser) await loadWorkspaceData(currentUser.role);
+      showToast('success', 'Đã tạo tài khoản Passcode mới', `${created.rank} ${created.name}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể tạo tài khoản Passcode.';
       showToast('error', 'Tạo tài khoản thất bại', msg);
@@ -1054,11 +1541,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
   };
 
   const handleChangeAccountRole = async (acc: PasscodeAccountRecord, nextRole: AdminRole) => {
-    if (!isAdmin || acc.role === nextRole) return;
+    if (!isAdmin || !currentUser || acc.role === nextRole) return;
     try {
       await updatePasscodeAccount(acc.id, { role: nextRole });
+      if (authMode === 'firebase') {
+        try {
+          await updateOfficerInFirestore(acc.id, { role: nextRole }, currentUser);
+        } catch {
+          // ignore auxiliary Firestore mirror error
+        }
+      }
+      await refreshPasscodeAccounts();
       showToast('success', 'Đã thay đổi quyền truy cập', `${acc.rank} ${acc.name}`);
-      if (currentUser) await loadWorkspaceData(currentUser.role);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể thay đổi quyền tài khoản.';
       showToast('error', 'Đổi quyền thất bại', msg);
@@ -1066,26 +1560,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
   };
 
   const handleToggleAccountRevoke = (acc: PasscodeAccountRecord) => {
-    if (!isAdmin) return;
+    if (!isAdmin || !currentUser) return;
     const isRevoking = acc.status === 'active';
     openConfirm({
-      title: isRevoking ? 'Thu hồi quyền truy cập Passcode' : 'Khôi phục quyền truy cập Passcode',
+      title: isRevoking ? 'Thu hồi quyền truy cập cán bộ' : 'Khôi phục quyền truy cập cán bộ',
       message: isRevoking
-        ? `Đồng chí có chắc chắn muốn THU HỒI quyền truy cập của "${acc.rank} ${acc.name}"? Tài khoản này sẽ bị đăng xuất và chặn mọi thao tác ngay lập tức.`
-        : `Khôi phục quyền truy cập cho tài khoản Passcode của "${acc.rank} ${acc.name}"?`,
+        ? `Đồng chí có chắc chắn muốn THU HỒI quyền truy cập của "${acc.rank} ${acc.name}"?`
+        : `Khôi phục quyền truy cập cho cán bộ "${acc.rank} ${acc.name}"?`,
       confirmLabel: isRevoking ? 'Thu hồi ngay' : 'Khôi phục quyền',
       variant: isRevoking ? 'danger' : 'warning',
       action: async () => {
         try {
-          await updatePasscodeAccount(acc.id, {
-            status: isRevoking ? 'revoked' : 'active',
-          });
+          const nextStatus = isRevoking ? 'revoked' : 'active';
+          await updatePasscodeAccount(acc.id, { status: nextStatus });
+          if (authMode === 'firebase') {
+            try {
+              await updateOfficerInFirestore(acc.id, { status: nextStatus }, currentUser);
+            } catch {
+              // ignore auxiliary Firestore mirror error
+            }
+          }
+          await refreshPasscodeAccounts();
           showToast(
             'success',
             isRevoking ? 'Đã thu hồi quyền truy cập' : 'Đã kích hoạt lại tài khoản',
             `${acc.rank} ${acc.name}`
           );
-          if (currentUser) await loadWorkspaceData(currentUser.role);
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Thao tác thất bại.';
           showToast('error', 'Lỗi cập nhật trạng thái', msg);
@@ -1094,29 +1594,39 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
     });
   };
 
-  const handleResetAccountPasscode = async (e: React.FormEvent) => {
+  const handleConfirmResetPasscode = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin || !resetPasscodeTarget || !resetPasscodeValue.trim()) return;
+    if (!isAdmin || !currentUser || !resetPasscodeTarget || isResettingPasscode) return;
+    const rawCode = resetPasscodeValue.trim();
+    if (rawCode && rawCode.length < 6) {
+      showToast('error', 'Passcode quá ngắn', 'Passcode mới phải có tối thiểu 6 ký tự.');
+      return;
+    }
+    const finalCode = rawCode || generateRandomPasscode();
+    setIsResettingPasscode(true);
     try {
-      await updatePasscodeAccount(resetPasscodeTarget.id, {
-        newPasscode: resetPasscodeValue.trim(),
-      });
-      showToast(
-        'success',
-        'Đã cấp lại mã Passcode mới',
-        `Cán bộ: ${resetPasscodeTarget.rank} ${resetPasscodeTarget.name}`
-      );
+      await updatePasscodeAccount(resetPasscodeTarget.id, { newPasscode: finalCode });
+      await refreshPasscodeAccounts();
+      const target = resetPasscodeTarget;
       setResetPasscodeTarget(null);
       setResetPasscodeValue('');
-      if (currentUser) await loadWorkspaceData(currentUser.role);
+      setRevealedPasscodeModal({
+        title: 'Đã cấp lại mã Passcode mới',
+        officerLabel: `${target.rank} ${target.name}`,
+        roleLabel: target.roleLabel,
+        passcode: finalCode,
+      });
+      showToast('success', 'Đã cấp lại Passcode mới', `${target.rank} ${target.name}`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Không thể cấp lại mã Passcode.';
-      showToast('error', 'Cấp lại mã thất bại', msg);
+      const msg = err instanceof Error ? err.message : 'Không thể cấp lại Passcode.';
+      showToast('error', 'Cấp lại Passcode thất bại', msg);
+    } finally {
+      setIsResettingPasscode(false);
     }
   };
 
   const handleDeleteAccount = (acc: PasscodeAccountRecord) => {
-    if (!isAdmin) return;
+    if (!isAdmin || !currentUser) return;
     openConfirm({
       title: 'Xóa vĩnh viễn tài khoản Passcode',
       message: `Xác nhận xóa tài khoản "${acc.rank} ${acc.name}" khỏi hệ thống? Thao tác này không thể hoàn tác.`,
@@ -1125,8 +1635,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
       action: async () => {
         try {
           await deletePasscodeAccount(acc.id);
+          if (authMode === 'firebase') {
+            try {
+              await deleteOfficerInFirestore(acc, currentUser);
+            } catch {
+              // ignore auxiliary Firestore mirror error
+            }
+          }
+          await refreshPasscodeAccounts();
           showToast('success', 'Đã xóa tài khoản Passcode', `${acc.rank} ${acc.name}`);
-          if (currentUser) await loadWorkspaceData(currentUser.role);
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Không thể xóa tài khoản.';
           showToast('error', 'Xóa thất bại', msg);
@@ -1136,18 +1653,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
   };
 
   const handleResetDefaults = () => {
-    if (!isAdmin) return;
+    if (!isAdmin || !currentUser) return;
     openConfirm({
-      title: 'Khôi phục dữ liệu thủ tục & văn bản gốc',
+      title: 'Khôi phục dữ liệu chuẩn Thông tư 108',
       message:
-        'Thao tác này sẽ khôi phục danh mục 8 thủ tục GPLX, văn bản pháp luật và câu hỏi FAQ về bộ dữ liệu chuẩn ban đầu của Bộ Công an. Các bài viết & tài khoản Passcode vẫn được giữ nguyên.',
+        'Thao tác này sẽ khôi phục 8 thủ tục GPLX, văn bản pháp luật, FAQ và cấu hình cổng (hotline 0236.3821.306, bỏ đơn đề nghị). Các bài viết đã đăng vẫn được giữ nguyên.',
       confirmLabel: 'Khôi phục dữ liệu chuẩn',
       variant: 'warning',
       action: async () => {
         try {
-          await resetDefaultData();
-          showToast('success', 'Đã khôi phục dữ liệu chuẩn Bộ Công an');
-          if (currentUser) await loadWorkspaceData(currentUser.role);
+          if (authMode === 'passcode') {
+            await resetDefaultData();
+            await loadPasscodeModeData(currentUser);
+            showToast('success', 'Đã khôi phục dữ liệu chuẩn Bộ Công an');
+          } else {
+            await resetAllDefaultDataInFirestore(currentUser);
+            showToast('success', 'Đã khôi phục dữ liệu chuẩn Bộ Công an trên Cloud Firestore');
+          }
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Khôi phục dữ liệu thất bại.';
           showToast('error', 'Khôi phục thất bại', msg);
@@ -1165,7 +1687,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
         <div className="text-center space-y-3">
           <div className="w-10 h-10 border-3 border-amber-400 border-t-transparent rounded-full animate-spin mx-auto" />
           <p className="text-xs font-semibold text-blue-100">
-            Đang xác thực phiên làm việc cán bộ...
+            Đang xác thực phiên làm việc cán bộ qua Firebase Auth...
           </p>
         </div>
       </div>
@@ -1173,25 +1695,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
   }
 
   // =========================================================================
-  // RENDER: STANDALONE PASSCODE LOGIN GATE (/admin when logged out)
+  // RENDER: STANDALONE LOGIN GATE (PASSCODE PRIMARY + GOOGLE ADMIN SECONDARY)
   // =========================================================================
   if (!currentUser) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-[#07152b] via-[#0b1e3d] to-[#4b0b10] flex flex-col">
         {/* Officer Top Strip */}
         <header className="border-b border-white/10 bg-[#07152b]/90">
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
               <img
                 src="/assets/aistudio/Phu_hieu_canh_sat_giao_thong_b6c8b7fd.png"
                 alt="Phù hiệu CSGT"
-                className="w-9 h-9 object-contain"
+                className="w-8 h-8 sm:w-9 sm:h-9 object-contain shrink-0"
               />
-              <div>
-                <div className="text-xs font-bold text-amber-300 uppercase tracking-wider">
+              <div className="min-w-0">
+                <div className="text-[10px] sm:text-xs font-bold text-amber-300 uppercase tracking-wider truncate">
                   PHÒNG CẢNH SÁT GIAO THÔNG – CÔNG AN TP ĐÀ NẴNG
                 </div>
-                <div className="text-xs text-slate-300">
+                <div className="text-[11px] sm:text-xs text-slate-300 truncate">
                   Cổng Quản Trị Nội Dung Nghiệp Vụ (/admin)
                 </div>
               </div>
@@ -1200,10 +1722,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
             <button
               type="button"
               onClick={onNavigateCitizen}
-              className="px-3.5 py-2 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold rounded-lg border border-white/20 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="px-3 sm:px-3.5 py-2 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold rounded-lg border border-white/20 inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
             >
               <Globe className="w-3.5 h-3.5 text-amber-300" />
-              <span>Về Cổng Người Dân</span>
+              <span className="hidden sm:inline">Về Cổng Người Dân</span>
+              <span className="sm:hidden">Trang chủ</span>
             </button>
           </div>
         </header>
@@ -1212,17 +1735,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
           <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-fadeIn">
             <div className="p-6 sm:p-7 bg-gradient-to-r from-[#0b1e3d] via-[#0f2b5c] to-[#8b151b] text-white text-center space-y-2.5 border-b-4 border-amber-400">
               <div className="w-14 h-14 rounded-2xl bg-white/10 border border-amber-400/50 flex items-center justify-center mx-auto">
-                <KeyRound className="w-7 h-7 text-amber-300" />
+                <ShieldCheck className="w-7 h-7 text-amber-300" />
               </div>
               <h1 className="text-lg font-extrabold tracking-tight">
-                ĐĂNG NHẬP BẰNG MÃ PASSCODE
+                ĐĂNG NHẬP CỔNG QUẢN TRỊ
               </h1>
               <p className="text-xs text-blue-100 leading-relaxed">
-                Khu vực quản trị độc lập dành riêng cho cán bộ được cấp mã định danh Passcode
+                Dành riêng cho cán bộ Phòng CSGT được cấp mã Passcode hoặc Quản trị viên hệ thống
               </p>
             </div>
 
-            <form onSubmit={handleLoginSubmit} className="p-6 sm:p-7 space-y-5 text-xs">
+            <div className="p-6 sm:p-7 space-y-5 text-xs">
               {loginError && (
                 <div className="p-3 bg-red-50 border border-red-200 text-red-800 rounded-xl flex items-start gap-2 font-medium">
                   <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
@@ -1230,83 +1753,111 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
                 </div>
               )}
 
-              <div className="space-y-2">
-                <label
-                  htmlFor="officer-passcode-input"
-                  className="block font-bold text-slate-800 text-xs uppercase tracking-wide"
-                >
-                  Mã Passcode định danh cán bộ
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5 pointer-events-none" />
+              {/* Primary Passcode Login or First-Run Admin Setup Form */}
+              {needsAdminSetup ? (
+                <form onSubmit={handleFirstAdminSetup} className="space-y-3">
+                  <div className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-xl leading-relaxed">
+                    <strong>Thiết lập Passcode quản trị lần đầu:</strong> Các mã mặc định cũ đã được thu hồi để bảo vệ hệ thống. Vui lòng tạo tài khoản Quản trị viên đầu tiên với Passcode riêng (tối thiểu 8 ký tự).
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <input
+                      type="text"
+                      value={setupRank}
+                      onChange={(e) => setSetupRank(e.target.value)}
+                      placeholder="Cấp bậc (VD: Đại úy)"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-[#0f2b5c]"
+                    />
+                    <input
+                      type="text"
+                      value={setupName}
+                      onChange={(e) => setSetupName(e.target.value)}
+                      placeholder="Họ và tên"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-[#0f2b5c]"
+                    />
+                  </div>
                   <input
-                    id="officer-passcode-input"
-                    type={showPasscode ? 'text' : 'password'}
-                    required
-                    autoFocus
-                    disabled={isLoggingIn}
-                    value={passcodeInput}
-                    onChange={(e) => setPasscodeInput(e.target.value)}
-                    placeholder="Nhập mã Passcode (ví dụ: CSGT-ADMIN-2026)"
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-10 pr-10 py-3 text-sm font-mono text-slate-900 focus:ring-2 focus:ring-[#0f2b5c] focus:outline-hidden"
+                    type={showPasscodeInput ? 'text' : 'password'}
+                    value={setupPasscode}
+                    onChange={(e) => setSetupPasscode(e.target.value)}
+                    placeholder="Tạo mã Passcode mới (tối thiểu 8 ký tự)..."
+                    autoComplete="new-password"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-[#0f2b5c]"
+                  />
+                  <input
+                    type={showPasscodeInput ? 'text' : 'password'}
+                    value={setupConfirm}
+                    onChange={(e) => setSetupConfirm(e.target.value)}
+                    placeholder="Nhập lại mã Passcode mới..."
+                    autoComplete="new-password"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-[#0f2b5c]"
                   />
                   <button
-                    type="button"
-                    onClick={() => setShowPasscode((v) => !v)}
-                    className="absolute right-3 top-3 text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer"
-                    aria-label={showPasscode ? 'Ẩn Passcode' : 'Hiện Passcode'}
+                    type="submit"
+                    disabled={isLoggingIn}
+                    className="w-full py-3.5 px-4 bg-[#991b1b] hover:bg-red-800 text-white font-bold rounded-xl transition-colors cursor-pointer text-xs uppercase tracking-wider shadow-md disabled:opacity-60 inline-flex items-center justify-center gap-2"
                   >
-                    {showPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    <ShieldCheck className="w-4 h-4 text-amber-300" />
+                    <span>{isLoggingIn ? 'Đang khởi tạo...' : 'Tạo Passcode Quản trị viên'}</span>
                   </button>
-                </div>
+                </form>
+              ) : (
+                <form onSubmit={handlePasscodeLogin} className="space-y-3">
+                  <label className="block font-bold text-slate-800">
+                    Mã Passcode Cán bộ (Không cần tài khoản Gmail)
+                  </label>
+                  <div className="relative flex items-center">
+                    <KeyRound className="w-4 h-4 text-[#0f2b5c] absolute left-3.5 pointer-events-none" />
+                    <input
+                      type={showPasscodeInput ? 'text' : 'password'}
+                      value={passcodeInput}
+                      onChange={(e) => setPasscodeInput(e.target.value)}
+                      placeholder="Nhập mã Passcode được cấp..."
+                      autoComplete="current-password"
+                      className="w-full pl-10 pr-10 py-3 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-[#0f2b5c]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPasscodeInput((v) => !v)}
+                      className="absolute right-3 p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+                      aria-label={showPasscodeInput ? 'Ẩn Passcode' : 'Hiện Passcode'}
+                    >
+                      {showPasscodeInput ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isLoggingIn}
+                    className="w-full py-3.5 px-4 bg-[#991b1b] hover:bg-red-800 text-white font-bold rounded-xl transition-colors cursor-pointer text-xs uppercase tracking-wider shadow-md disabled:opacity-60 inline-flex items-center justify-center gap-2"
+                  >
+                    <KeyRound className="w-4 h-4 text-amber-300" />
+                    <span>
+                      {isLoggingIn ? 'Đang xác thực...' : 'Đăng nhập bằng Passcode Cán bộ'}
+                    </span>
+                  </button>
+                </form>
+              )}
+
+              <div className="relative flex items-center py-1">
+                <div className="flex-1 border-t border-slate-200" />
+                <span className="px-3 text-[11px] font-semibold text-slate-400 uppercase">
+                  Hoặc quản trị viên Google
+                </span>
+                <div className="flex-1 border-t border-slate-200" />
               </div>
 
-              <button
-                type="submit"
-                disabled={isLoggingIn}
-                className="w-full py-3.5 bg-[#0f2b5c] hover:bg-[#991b1b] text-white font-bold rounded-xl transition-colors cursor-pointer text-xs uppercase tracking-wider shadow-md disabled:opacity-60"
-              >
-                {isLoggingIn ? 'Đang xác thực Passcode...' : 'Xác thực & Vào hệ thống quản trị'}
-              </button>
-
-              {/* Subtle Collapsible First-Time Setup Reference */}
-              <div className="pt-3 border-t border-slate-100">
+              <div className="space-y-2.5">
                 <button
                   type="button"
-                  onClick={() => setShowSeedHelper((v) => !v)}
-                  className="text-[11px] font-semibold text-slate-500 hover:text-[#0f2b5c] cursor-pointer underline"
+                  disabled={isLoggingIn}
+                  onClick={handleGoogleLogin}
+                  className="w-full py-3 px-4 bg-[#0f2b5c] hover:bg-[#163b7d] text-white font-bold rounded-xl transition-colors cursor-pointer text-xs shadow-sm disabled:opacity-60 inline-flex items-center justify-center gap-2"
                 >
-                  {showSeedHelper
-                    ? 'Ẩn hướng dẫn Passcode khởi tạo ban đầu'
-                    : 'Xem thông tin Passcode khởi tạo lần đầu'}
+                  <ShieldCheck className="w-4 h-4 text-amber-300" />
+                  <span>Đăng nhập Quản trị viên Google</span>
                 </button>
-
-                {showSeedHelper && (
-                  <div className="mt-2.5 p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2 text-[11px]">
-                    <div className="text-slate-600 font-medium">
-                      Hệ thống khởi tạo sẵn 3 tài khoản theo phân quyền (có thể đổi mã hoặc thu hồi sau khi đăng nhập):
-                    </div>
-                    <div className="grid grid-cols-1 gap-1.5">
-                      {[
-                        { label: 'Quản trị viên (Admin)', code: 'CSGT-ADMIN-2026' },
-                        { label: 'Biên tập viên (Editor)', code: 'CSGT-BTV-2026' },
-                        { label: 'Người xem (Viewer)', code: 'CSGT-XEM-2026' },
-                      ].map((item) => (
-                        <button
-                          key={item.code}
-                          type="button"
-                          onClick={() => setPasscodeInput(item.code)}
-                          className="flex items-center justify-between px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-slate-200 rounded-lg cursor-pointer text-left"
-                        >
-                          <span className="font-semibold text-slate-700">{item.label}</span>
-                          <code className="font-mono font-bold text-[#0f2b5c]">{item.code}</code>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
               </div>
-            </form>
+            </div>
           </div>
         </div>
       </div>
@@ -1375,9 +1926,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
     },
     { id: 'articles', label: 'Tin tức & Bài viết', icon: FileText },
     { id: 'categories', label: 'Quản lý danh mục', icon: ListTree },
+    { id: 'directories', label: 'Cơ sở Y tế & Điểm GPLX', icon: Hospital },
     { id: 'media', label: 'Hình ảnh & Tài liệu', icon: ImageIcon },
     ...(isAdmin
-      ? [{ id: 'passcodes' as AdminTab, label: 'Phân quyền & Passcode', icon: KeyRound }]
+      ? [{ id: 'passcodes' as AdminTab, label: 'Phân quyền Cán bộ', icon: KeyRound }]
       : []),
     { id: 'settings', label: 'Cài đặt & Liên hệ', icon: Settings },
     { id: 'logs', label: 'Lịch sử cập nhật', icon: History },
@@ -1403,7 +1955,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
   // RENDER: STANDALONE ADMIN WORKSPACE (/admin) — LEFT SIDEBAR DESIGN
   // =========================================================================
   return (
-    <div className="min-h-screen bg-[#f1f5f9] text-slate-800 flex">
+    <div className="min-h-screen bg-[#f1f5f9] text-slate-800 flex overflow-x-hidden">
       {/* Mobile Sidebar Backdrop */}
       {isMobileSidebarOpen && (
         <div
@@ -1508,12 +2060,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
       {/* Main Content Shell */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Clean White Top Header Bar */}
-        <header className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setIsMobileSidebarOpen(true)}
-              className="lg:hidden p-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="lg:hidden p-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
               aria-label="Mở thanh công cụ quản trị"
             >
               <Menu className="w-4 h-4" />
@@ -1523,24 +2075,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
             </span>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             <button
               type="button"
               onClick={onNavigateCitizen}
-              className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="px-2.5 sm:px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              title="Xem trang công khai"
             >
               <ExternalLink className="w-3.5 h-3.5 text-slate-500" />
-              <span>Xem trang công khai</span>
+              <span className="hidden sm:inline">Xem trang công khai</span>
+              <span className="sm:hidden">Trang chủ</span>
             </button>
 
             {canEdit && (
               <button
                 type="button"
                 onClick={handleOpenNewArticleComposer}
-                className="px-4 py-2 bg-[#0b1d3a] hover:bg-[#163567] text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+                className="px-3 sm:px-4 py-2 bg-[#0b1d3a] hover:bg-[#163567] text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Đăng bài mới</span>
+                <span className="hidden sm:inline">Đăng bài mới</span>
+                <span className="sm:hidden">Đăng bài</span>
               </button>
             )}
           </div>
@@ -1566,7 +2121,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
               </div>
               <button
                 type="button"
-                onClick={() => loadWorkspaceData(currentUser.role)}
+                onClick={() => setReloadNonce((n) => n + 1)}
                 className="px-3 py-1.5 bg-[#991b1b] text-white rounded-lg font-semibold cursor-pointer inline-flex items-center gap-1.5 shrink-0"
               >
                 <RefreshCcw className="w-3.5 h-3.5" />
@@ -1772,13 +2327,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
                       <HelpCircle className="w-4 h-4 text-slate-500 shrink-0" />
                     </button>
 
+                    <button
+                      type="button"
+                      onClick={() => switchAdminTab('directories')}
+                      className="w-full px-4 py-3 bg-white hover:bg-blue-50/50 border border-slate-200 hover:border-blue-200 rounded-xl flex items-center justify-between gap-3 text-xs font-semibold text-slate-800 cursor-pointer transition-colors"
+                    >
+                      <span>Cơ sở khám chữa bệnh & Điểm GPLX</span>
+                      <Hospital className="w-4 h-4 text-slate-500 shrink-0" />
+                    </button>
+
                     {isAdmin ? (
                       <button
                         type="button"
                         onClick={() => switchAdminTab('passcodes')}
                         className="w-full px-4 py-3 bg-white hover:bg-blue-50/50 border border-slate-200 hover:border-blue-200 rounded-xl flex items-center justify-between gap-3 text-xs font-semibold text-slate-800 cursor-pointer transition-colors"
                       >
-                        <span>Phân quyền & Passcode ({passcodes.length})</span>
+                        <span>Phân quyền Cán bộ ({passcodes.length})</span>
                         <KeyRound className="w-4 h-4 text-slate-500 shrink-0" />
                       </button>
                     ) : (
@@ -1812,8 +2376,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
-                <div className="bg-white border border-slate-200 rounded-xl p-1 flex text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="bg-white border border-slate-200 rounded-xl p-1 flex flex-wrap text-xs">
                   {[
                     { id: 'all', label: `Tất cả (${articles.length})` },
                     { id: 'published', label: `Đã xuất bản (${articles.filter((a) => a.status === 'published').length})` },
@@ -1926,52 +2490,66 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
                       </div>
                     </div>
 
-                    {canEdit && (
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleQuickToggleArticleStatus(art)}
-                          className={`px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                            art.status === 'published'
-                              ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200'
-                              : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                          }`}
-                        >
-                          {art.status === 'published' ? 'Chuyển về nháp' : 'Xuất bản ngay'}
-                        </button>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyShareLink(`/bai-viet/${art.id}`, art.title, showToast)
+                        }
+                        className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        title="Sao chép liên kết bài viết để gửi tuyên truyền"
+                      >
+                        <Share2 className="w-3.5 h-3.5 text-[#0f2b5c]" />
+                        <span>Copy link</span>
+                      </button>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setUploadError(null);
-                            setEditingArticle({
-                              id: art.id,
-                              title: art.title,
-                              category: art.category,
-                              excerpt: art.excerpt,
-                              content: art.content,
-                              status: art.status,
-                              isPinned: art.isPinned,
-                              images: art.images || [],
-                              attachments: art.attachments || [],
-                            });
-                          }}
-                          className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-[#0f2b5c] border border-blue-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          <span>Sửa</span>
-                        </button>
+                      {canEdit && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickToggleArticleStatus(art)}
+                            className={`px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                              art.status === 'published'
+                                ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200'
+                                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                            }`}
+                          >
+                            {art.status === 'published' ? 'Chuyển về nháp' : 'Xuất bản ngay'}
+                          </button>
 
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteArticle(art)}
-                          className="px-3 py-2 bg-red-50 hover:bg-red-100 text-[#991b1b] border border-red-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Xóa</span>
-                        </button>
-                      </div>
-                    )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUploadError(null);
+                              setEditingArticle({
+                                id: art.id,
+                                title: art.title,
+                                category: art.category,
+                                excerpt: art.excerpt,
+                                content: art.content,
+                                status: art.status,
+                                isPinned: art.isPinned,
+                                images: art.images || [],
+                                attachments: art.attachments || [],
+                              });
+                            }}
+                            className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-[#0f2b5c] border border-blue-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>Sửa</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteArticle(art)}
+                            className="px-3 py-2 bg-red-50 hover:bg-red-100 text-[#991b1b] border border-red-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Xóa</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -2099,6 +2677,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
                             )}
                           </td>
                           <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                copyShareLink(`/thu-tuc/${p.slug}`, p.title, showToast)
+                              }
+                              className="p-1.5 text-[#0f2b5c] hover:bg-blue-50 rounded-lg cursor-pointer align-middle"
+                              title="Sao chép liên kết công khai của thủ tục"
+                            >
+                              <Share2 className="w-4 h-4" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => openProcedurePage(p)}
@@ -2390,18 +2978,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
         {adminTab === 'categories' && (
           <AdminPortalConfigTab
             config={portalConfig}
-            forms={adminForms}
             procedures={procedures}
+            officer={currentUser}
+            authMode={authMode || 'firebase'}
             canEdit={canEdit}
             isAdmin={isAdmin}
             initialSubTab={configInitialSubTab}
-            visibleSubTabs={['proceduresSection', 'wizardAndExtra', 'home', 'forms']}
-            sectionTitle="Quản lý danh mục, Biểu mẫu & Cấu trúc nội dung"
-            sectionSubtitle="Điều chỉnh bộ lọc nhóm thủ tục GPLX, nội dung tra cứu tình huống, công cụ tính quá hạn, tiêu đề các trang và kho biểu mẫu tải về."
+            visibleSubTabs={['proceduresSection', 'wizardAndExtra', 'home']}
+            sectionTitle="Quản lý danh mục & Cấu trúc nội dung"
+            sectionSubtitle="Điều chỉnh bộ lọc nhóm thủ tục GPLX, nội dung tra cứu tình huống, công cụ tính quá hạn và tiêu đề các trang."
             onConfigSaved={(next) => setPortalConfig(mergePortalConfig(next))}
-            onReload={async () => {
-              if (currentUser) await loadWorkspaceData(currentUser.role);
-            }}
+            openConfirm={openConfirm}
+          />
+        )}
+
+        {/* =============================================================== */}
+        {/* TAB: MEDICAL FACILITIES & GPLX SERVICE POINTS DIRECTORY */}
+        {/* =============================================================== */}
+        {adminTab === 'directories' && (
+          <AdminDirectoriesTab
+            config={portalConfig}
+            officer={currentUser}
+            authMode={authMode || 'firebase'}
+            canEdit={canEdit}
+            isAdmin={isAdmin}
+            onConfigSaved={(next) => setPortalConfig(mergePortalConfig(next))}
             openConfirm={openConfirm}
           />
         )}
@@ -2559,7 +3160,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
                 <div>
                   <div className="font-bold text-[#0b1e3d]">Đồng bộ dữ liệu gốc Bộ Công an</div>
                   <div className="text-slate-500">
-                    Khôi phục 8 thủ tục GPLX, văn bản pháp luật, biểu mẫu và FAQ về bộ dữ liệu chuẩn (giữ nguyên bài viết và Passcode).
+                    Khôi phục 8 thủ tục GPLX, văn bản pháp luật, FAQ và cấu hình cổng theo Thông tư 108 (giữ nguyên bài viết đã đăng).
                   </div>
                 </div>
                 <button
@@ -2575,40 +3176,38 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
 
             <AdminPortalConfigTab
               config={portalConfig}
-              forms={adminForms}
               procedures={procedures}
+              officer={currentUser}
+              authMode={authMode || 'firebase'}
               canEdit={canEdit}
               isAdmin={isAdmin}
               initialSubTab={configInitialSubTab}
               visibleSubTabs={['header', 'banner', 'contact', 'footer']}
               sectionTitle="Cài đặt Hệ thống, Đầu trang, Banner & Thông tin Liên hệ"
-              sectionSubtitle="Chỉnh sửa thông tin đơn vị, logo, ảnh Banner, địa chỉ trụ sở tiếp nhận, hotline, giờ làm việc, liên kết VNeTraffic và chân trang."
+              sectionSubtitle="Chỉnh sửa thông tin đơn vị, logo, ảnh Banner (nhiều ảnh trình chiếu), địa chỉ trụ sở tiếp nhận, hotline, giờ làm việc, liên kết VNeTraffic và chân trang."
               onConfigSaved={(next) => setPortalConfig(mergePortalConfig(next))}
-              onReload={async () => {
-                if (currentUser) await loadWorkspaceData(currentUser.role);
-              }}
               openConfirm={openConfirm}
             />
           </div>
         )}
 
         {/* =============================================================== */}
-        {/* TAB 5: PASSCODE ACCOUNT MANAGEMENT (ADMIN ONLY) */}
+        {/* TAB 5: OFFICER RBAC MANAGEMENT (PASSCODE-ONLY, NO GMAIL) */}
         {/* =============================================================== */}
         {adminTab === 'passcodes' && isAdmin && (
           <div className="space-y-6">
-            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
               <div className="border-b border-slate-100 pb-3">
                 <h2 className="text-base font-bold text-[#0b1e3d] flex items-center gap-2">
                   <KeyRound className="w-5 h-5 text-[#991b1b]" />
-                  <span>Cấp mới tài khoản Passcode cán bộ</span>
+                  <span>Cấp Passcode & Phân quyền Cán bộ (Không cần Gmail)</span>
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Cán bộ sử dụng mã Passcode riêng để đăng nhập vào /admin theo đúng quyền hạn được phân công.
+                  Tạo mã Passcode đăng nhập riêng cho từng cán bộ và phân quyền truy cập (Quản trị viên / Biên tập viên / Chỉ đọc). Không yêu cầu tài khoản Gmail.
                 </p>
               </div>
 
-              <form onSubmit={handleCreatePasscode} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs items-end">
+              <form onSubmit={handleCreateOfficer} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs items-end">
                 <div className="space-y-1">
                   <label className="font-semibold text-slate-700 block">Họ tên cán bộ *</label>
                   <input
@@ -2646,27 +3245,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
                   </select>
                 </div>
                 <div className="space-y-1">
-                  <label className="font-semibold text-slate-700 flex items-center justify-between">
-                    <span>Mã Passcode (≥ 6 ký tự) *</span>
+                  <label className="font-semibold text-slate-700 block">
+                    Mã Passcode (để trống tự sinh)
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={newAccountForm.passcode}
+                      onChange={(e) =>
+                        setNewAccountForm({ ...newAccountForm, passcode: e.target.value })
+                      }
+                      placeholder="VD: CSGT-2026-01"
+                      className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2.5 font-mono"
+                    />
                     <button
                       type="button"
                       onClick={() =>
                         setNewAccountForm({ ...newAccountForm, passcode: generateRandomPasscode() })
                       }
-                      className="text-[11px] text-[#0f2b5c] hover:underline font-bold cursor-pointer"
+                      className="px-2.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-lg font-semibold shrink-0 cursor-pointer"
+                      title="Tạo ngẫu nhiên mã Passcode"
                     >
-                      Tạo mã ngẫu nhiên
+                      Tự sinh
                     </button>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    minLength={6}
-                    value={newAccountForm.passcode}
-                    onChange={(e) => setNewAccountForm({ ...newAccountForm, passcode: e.target.value })}
-                    placeholder="CSGT-XXXXXX"
-                    className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2.5 font-mono"
-                  />
+                  </div>
                 </div>
                 <button
                   type="submit"
@@ -2685,10 +3287,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
                   <thead className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200">
                     <tr>
                       <th className="py-3 px-4">Cán bộ</th>
-                      <th className="py-3 px-4">Mã gợi ý</th>
+                      <th className="py-3 px-4">Mã Passcode (gợi ý)</th>
                       <th className="py-3 px-4">Quyền truy cập</th>
                       <th className="py-3 px-4">Trạng thái</th>
-                      <th className="py-3 px-4">Đăng nhập gần nhất</th>
+                      <th className="py-3 px-4">Đăng nhập cuối</th>
                       <th className="py-3 px-4 text-right">Thao tác quản trị</th>
                     </tr>
                   </thead>
@@ -2707,10 +3309,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
                               )}
                             </div>
                           </td>
-                          <td className="py-3 px-4 font-mono text-slate-600">{acc.passcodeHint}</td>
+                          <td className="py-3 px-4 font-mono text-slate-700">
+                            {acc.passcodeHint}
+                          </td>
                           <td className="py-3 px-4">
                             <select
-                              disabled={isSelf}
+                              disabled={Boolean(isSelf)}
                               value={acc.role}
                               onChange={(e) =>
                                 handleChangeAccountRole(acc, e.target.value as AdminRole)
@@ -2735,19 +3339,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
                               </span>
                             )}
                           </td>
-                          <td className="py-3 px-4 text-slate-500 font-mono text-[11px]">
-                            {formatViDateTime(acc.lastLoginAt)}
+                          <td className="py-3 px-4 text-slate-500 font-mono text-[11px] whitespace-nowrap">
+                            {formatViDateTime(acc.lastLoginAt || acc.createdAt)}
                           </td>
                           <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => {
                                 setResetPasscodeTarget(acc);
-                                setResetPasscodeValue('');
+                                setResetPasscodeValue(generateRandomPasscode());
                               }}
-                              className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-[#0f2b5c] border border-blue-200 rounded-lg text-[11px] font-semibold cursor-pointer"
+                              className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-[#0f2b5c] border border-blue-200 rounded-lg text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
+                              title="Cấp lại mã Passcode mới cho cán bộ này"
                             >
-                              Đổi Passcode
+                              <KeyRound className="w-3 h-3" />
+                              <span>Đổi mã</span>
                             </button>
 
                             {!isSelf && (
@@ -3170,7 +3776,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
                     <option value="Luật">Luật</option>
                     <option value="Nghị định">Nghị định</option>
                     <option value="Quyết định">Quyết định</option>
-                    <option value="Biểu mẫu">Biểu mẫu</option>
                     <option value="Tài liệu hướng dẫn">Tài liệu hướng dẫn</option>
                   </select>
                 </div>
@@ -3469,61 +4074,149 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateCitizen }) =
       )}
 
       {/* ================================================================= */}
-      {/* MODAL: RESET PASSCODE FOR ACCOUNT */}
+      {/* MODAL: RESET OFFICER PASSCODE                                     */}
       {/* ================================================================= */}
       {resetPasscodeTarget && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs animate-fadeIn"
-          onClick={() => setResetPasscodeTarget(null)}
+          onClick={() => !isResettingPasscode && setResetPasscodeTarget(null)}
         >
           <div
             className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="p-5 bg-[#0b1e3d] text-white flex items-center justify-between">
-              <h3 className="text-base font-bold">Cấp lại mã Passcode mới</h3>
-              <button type="button" onClick={() => setResetPasscodeTarget(null)} className="p-1 hover:bg-white/10 rounded cursor-pointer">
+            <div className="p-5 bg-[#0b1e3d] text-white flex items-center justify-between border-b-4 border-amber-400">
+              <div>
+                <h3 className="text-base font-bold">Cấp lại mã Passcode mới</h3>
+                <span className="text-xs text-amber-300">
+                  {resetPasscodeTarget.rank} {resetPasscodeTarget.name}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isResettingPasscode && setResetPasscodeTarget(null)}
+                className="p-1 hover:bg-white/10 rounded cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleResetAccountPasscode} className="p-6 space-y-4 text-xs">
-              <p className="text-slate-700">
-                Đổi mã Passcode đăng nhập cho đồng chí{' '}
-                <strong>
-                  {resetPasscodeTarget.rank} {resetPasscodeTarget.name}
-                </strong>
-                :
-              </p>
+            <form onSubmit={handleConfirmResetPasscode} className="p-6 space-y-4 text-xs">
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="font-semibold text-slate-700">Mã Passcode mới (≥ 6 ký tự)</label>
+                <label className="block font-semibold text-slate-700">
+                  Mã Passcode mới (tối thiểu 6 ký tự)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={resetPasscodeValue}
+                    onChange={(e) => setResetPasscodeValue(e.target.value)}
+                    className="flex-1 bg-slate-50 border border-slate-300 rounded-lg px-3 py-2.5 font-mono text-sm"
+                  />
                   <button
                     type="button"
                     onClick={() => setResetPasscodeValue(generateRandomPasscode())}
-                    className="text-[#0f2b5c] hover:underline font-bold cursor-pointer"
+                    className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-lg font-semibold cursor-pointer"
                   >
-                    Tạo mã ngẫu nhiên
+                    Tạo ngẫu nhiên
                   </button>
                 </div>
-                <input
-                  type="text"
-                  required
-                  minLength={6}
-                  value={resetPasscodeValue}
-                  onChange={(e) => setResetPasscodeValue(e.target.value)}
-                  placeholder="Nhập mã Passcode mới..."
-                  className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 font-mono"
-                />
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setResetPasscodeTarget(null)} className="px-4 py-2 border border-slate-300 rounded-lg cursor-pointer">
+                <button
+                  type="button"
+                  disabled={isResettingPasscode}
+                  onClick={() => setResetPasscodeTarget(null)}
+                  className="px-4 py-2 border border-slate-300 rounded-lg cursor-pointer"
+                >
                   Hủy
                 </button>
-                <button type="submit" className="px-5 py-2 bg-[#0f2b5c] text-white font-semibold rounded-lg cursor-pointer">
-                  Lưu Passcode mới
+                <button
+                  type="submit"
+                  disabled={isResettingPasscode}
+                  className="px-5 py-2 bg-[#0f2b5c] hover:bg-[#163b7d] text-white font-semibold rounded-lg cursor-pointer disabled:opacity-60"
+                >
+                  {isResettingPasscode ? 'Đang cập nhật...' : 'Xác nhận đổi mã'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* MODAL: ONE-TIME PASSCODE REVEAL                                   */}
+      {/* ================================================================= */}
+      {revealedPasscodeModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-fadeIn"
+          onClick={() => setRevealedPasscodeModal(null)}
+        >
+          <div
+            className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 bg-gradient-to-r from-[#0b1e3d] to-[#8b151b] text-white flex items-center justify-between border-b-4 border-amber-400">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-5 h-5 text-amber-300" />
+                <h3 className="text-base font-bold">{revealedPasscodeModal.title}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRevealedPasscodeModal(null)}
+                className="p-1 hover:bg-white/10 rounded cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4 text-xs">
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+                <div className="font-bold text-slate-900 text-sm">
+                  {revealedPasscodeModal.officerLabel}
+                </div>
+                <div className="text-slate-600">
+                  Quyền hạn: <strong>{revealedPasscodeModal.roleLabel}</strong>
+                </div>
+              </div>
+
+              <div className="p-4 bg-amber-50 border-2 border-amber-300 rounded-xl text-center space-y-2">
+                <div className="text-[11px] font-bold text-amber-900 uppercase tracking-wider">
+                  Mã Passcode đăng nhập (chỉ hiển thị một lần)
+                </div>
+                <div className="text-xl font-extrabold font-mono tracking-widest text-[#0b1e3d] select-all">
+                  {revealedPasscodeModal.passcode}
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(revealedPasscodeModal.passcode);
+                      showToast('success', 'Đã sao chép mã Passcode');
+                    } catch {
+                      showToast('info', 'Mã Passcode', revealedPasscodeModal.passcode);
+                    }
+                  }}
+                  className="px-4 py-2 bg-[#0f2b5c] hover:bg-[#163b7d] text-white rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Sao chép mã Passcode</span>
+                </button>
+              </div>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Hãy gửi mã Passcode này trực tiếp cho cán bộ sử dụng để đăng nhập tại trang quản trị <strong className="font-mono">/admin</strong> mà không cần tài khoản Gmail.
+              </p>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => setRevealedPasscodeModal(null)}
+                  className="px-5 py-2 bg-slate-800 hover:bg-slate-900 text-white font-semibold rounded-lg cursor-pointer"
+                >
+                  Đã lưu lại, đóng cửa sổ
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

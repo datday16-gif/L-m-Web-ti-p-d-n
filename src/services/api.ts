@@ -1,3 +1,4 @@
+import { auth as firebaseAuth } from '../lib/firebase';
 import type {
   AdminRole,
   AdminUser,
@@ -10,30 +11,32 @@ import type {
   PasscodeAccountRecord,
   PortalConfig,
   Procedure,
-  ProcedureForm,
   UploadedFileMeta,
 } from '../types';
 
-const TOKEN_STORAGE_KEY = 'csgt_admin_token_v1';
+const LEGACY_TOKEN_STORAGE_KEY = 'csgt_admin_token_v1';
+let inMemoryAdminToken: string | null = null;
 
-export function getStoredAdminToken(): string | null {
+function purgeLegacyStoredToken(): void {
   try {
-    return localStorage.getItem(TOKEN_STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function setStoredAdminToken(token: string | null): void {
-  try {
-    if (token) {
-      localStorage.setItem(TOKEN_STORAGE_KEY, token);
-    } else {
-      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
     }
   } catch {
     // ignore storage errors
   }
+}
+
+purgeLegacyStoredToken();
+
+export function getStoredAdminToken(): string | null {
+  purgeLegacyStoredToken();
+  return inMemoryAdminToken;
+}
+
+export function setStoredAdminToken(token: string | null): void {
+  purgeLegacyStoredToken();
+  inMemoryAdminToken = token;
 }
 
 export class ApiError extends Error {
@@ -61,7 +64,17 @@ async function requestJson<T>(
   }
 
   if (auth) {
-    const token = getStoredAdminToken();
+    let token: string | null = null;
+    if (firebaseAuth.currentUser) {
+      try {
+        token = await firebaseAuth.currentUser.getIdToken();
+      } catch {
+        token = null;
+      }
+    }
+    if (!token) {
+      token = getStoredAdminToken();
+    }
     if (token) {
       headers.set('Authorization', `Bearer ${token}`);
     }
@@ -132,9 +145,33 @@ export async function fetchPublicPortalConfig(): Promise<PortalConfig> {
   return res.config;
 }
 
-export async function fetchPublicForms(): Promise<ProcedureForm[]> {
-  const res = await requestJson<{ forms: ProcedureForm[] }>('/api/forms');
-  return res.forms;
+export interface PasscodeOverridesResponse {
+  flags: {
+    portalConfig: boolean;
+    articles: boolean;
+    procedures: boolean;
+    legalDocs: boolean;
+    faqs: boolean;
+  };
+  config?: PortalConfig;
+  articles?: Article[];
+  procedures?: Procedure[];
+  legalDocs?: LegalDocument[];
+  faqs?: FAQItem[];
+}
+
+export async function fetchPasscodeOverrides(): Promise<PasscodeOverridesResponse> {
+  return requestJson<PasscodeOverridesResponse>('/api/passcode-overrides');
+}
+
+export async function clearPasscodeOverrides(
+  keys?: Array<'portalConfig' | 'articles' | 'procedures' | 'legalDocs' | 'faqs'>
+): Promise<void> {
+  await requestJson<{ ok: boolean }>('/api/admin/passcode-overrides/clear', {
+    method: 'POST',
+    body: JSON.stringify({ keys }),
+    auth: true,
+  });
 }
 
 export async function submitCitizenInquiry(payload: {
@@ -152,6 +189,24 @@ export async function submitCitizenInquiry(payload: {
 // =========================================================================
 // PASSCODE AUTH APIs
 // =========================================================================
+
+export async function fetchSetupStatus(): Promise<boolean> {
+  const res = await requestJson<{ needsSetup: boolean }>('/api/auth/setup-status');
+  return Boolean(res.needsSetup);
+}
+
+export async function setupFirstAdmin(payload: {
+  name: string;
+  rank: string;
+  passcode: string;
+}): Promise<{ token: string; user: AdminUser }> {
+  const res = await requestJson<{ token: string; user: AdminUser }>('/api/auth/setup-admin', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  setStoredAdminToken(res.token);
+  return res;
+}
 
 export async function loginWithPasscode(
   passcode: string
@@ -486,37 +541,4 @@ export async function resetAdminPortalConfig(
     auth: true,
   });
   return res.config;
-}
-
-export async function fetchAdminForms(): Promise<ProcedureForm[]> {
-  const res = await requestJson<{ forms: ProcedureForm[] }>('/api/admin/forms', { auth: true });
-  return res.forms;
-}
-
-export async function createAdminForm(form: Omit<ProcedureForm, 'id'>): Promise<ProcedureForm> {
-  const res = await requestJson<{ form: ProcedureForm }>('/api/admin/forms', {
-    method: 'POST',
-    body: JSON.stringify(form),
-    auth: true,
-  });
-  return res.form;
-}
-
-export async function updateAdminForm(id: string, form: ProcedureForm): Promise<ProcedureForm> {
-  const res = await requestJson<{ form: ProcedureForm }>(
-    `/api/admin/forms/${encodeURIComponent(id)}`,
-    {
-      method: 'PUT',
-      body: JSON.stringify(form),
-      auth: true,
-    }
-  );
-  return res.form;
-}
-
-export async function deleteAdminForm(id: string): Promise<void> {
-  await requestJson<{ ok: boolean }>(`/api/admin/forms/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    auth: true,
-  });
 }

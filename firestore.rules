@@ -1,0 +1,404 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== GLOBAL PRIMITIVES ====================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'datday16@gmail.com';
+    }
+
+    function isRegisteredAdmin() {
+      return isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || isRegisteredAdmin();
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 1000));
+    }
+
+    function isBoundedMapList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is map);
+    }
+
+    function isSafeHttpOrRelativeUrl(url) {
+      return url is string && url.size() <= 500 && (url == '' || url.matches('^https?://.*') || url.matches('^/[^/].*'));
+    }
+
+    // ==================== ENTITY VALIDATION BLUEPRINTS ====================
+
+    function isValidAdminRecord(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'name', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'name', 'role', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.role in ['admin', 'editor', 'viewer'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidOfficerRecord(data, officerId) {
+      return data.keys().hasAll(['id', 'name', 'rank', 'role', 'roleLabel', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'rank', 'email', 'role', 'roleLabel', 'status', 'passcodeHint', 'createdAt', 'lastLoginAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == officerId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.rank is string && data.rank.size() >= 1 && data.rank.size() <= 100 &&
+        (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 254)) &&
+        data.role in ['admin', 'editor', 'viewer'] &&
+        data.roleLabel is string && data.roleLabel.size() >= 1 && data.roleLabel.size() <= 80 &&
+        data.status in ['active', 'revoked'] &&
+        (!('passcodeHint' in data) || data.passcodeHint == null || (data.passcodeHint is string && data.passcodeHint.size() <= 32)) &&
+        data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64 &&
+        (!('lastLoginAt' in data) || data.lastLoginAt == null || (data.lastLoginAt is string && data.lastLoginAt.size() <= 64)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPortalConfig(data) {
+      return data.keys().hasAll(['header', 'banner', 'home', 'pageBanners', 'proceduresSection', 'wizard', 'extraPages', 'contact', 'footer', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['header', 'banner', 'home', 'pageBanners', 'proceduresSection', 'wizard', 'extraPages', 'contact', 'footer', 'updatedByUid', 'updatedAt']) &&
+        data.header is map &&
+        data.banner is map &&
+        data.home is map &&
+        data.pageBanners is map &&
+        data.proceduresSection is map &&
+        data.wizard is map &&
+        data.extraPages is map &&
+        data.contact is map &&
+        data.footer is map &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProcedure(data, procedureId) {
+      return data.keys().hasAll([
+          'id', 'slug', 'title', 'shortDescription', 'category', 'categoryLabel',
+          'targetAudience', 'conditions', 'dossier', 'dossierCount', 'executionMethod',
+          'receptionPlace', 'steps', 'fee', 'result', 'legalBases', 'faqs',
+          'onlineServiceUrl', 'isOfficial', 'lastUpdated', 'isHidden', 'sortOrder',
+          'updatedByUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'slug', 'code', 'title', 'shortDescription', 'category', 'categoryLabel',
+          'targetAudience', 'conditions', 'dossier', 'dossierCount', 'executionMethod',
+          'receptionPlace', 'steps', 'processingTime', 'fee', 'result', 'legalBases',
+          'forms', 'faqs', 'onlineServiceUrl', 'isOfficial', 'lastUpdated', 'isHidden',
+          'statusBadge', 'importantNotes', 'extraSections', 'sortOrder', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == procedureId &&
+        data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 160 && data.slug.matches('^[a-z0-9\\-]+$') &&
+        (!('code' in data) || data.code == null || (data.code is string && data.code.size() <= 80)) &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 250 &&
+        data.shortDescription is string && data.shortDescription.size() >= 1 && data.shortDescription.size() <= 1500 &&
+        data.category in ['cap-moi', 'doi-gplx', 'cap-lai', 'phuc-hoi-diem', 'qua-han', 'quoc-te'] &&
+        data.categoryLabel is string && data.categoryLabel.size() >= 1 && data.categoryLabel.size() <= 80 &&
+        isBoundedStringList(data.targetAudience, 30) &&
+        isBoundedStringList(data.conditions, 40) &&
+        isBoundedMapList(data.dossier, 40) &&
+        data.dossierCount is string && data.dossierCount.size() <= 120 &&
+        data.executionMethod is map &&
+        isBoundedStringList(data.receptionPlace, 20) &&
+        isBoundedMapList(data.steps, 30) &&
+        (!('processingTime' in data) || data.processingTime == null || (data.processingTime is string && data.processingTime.size() <= 200)) &&
+        data.fee is map &&
+        data.result is string && data.result.size() <= 500 &&
+        isBoundedMapList(data.legalBases, 30) &&
+        (!('forms' in data) || (data.forms is list && data.forms.size() == 0)) &&
+        isBoundedMapList(data.faqs, 40) &&
+        isSafeHttpOrRelativeUrl(data.onlineServiceUrl) &&
+        data.isOfficial is bool &&
+        data.lastUpdated is string && data.lastUpdated.size() <= 40 &&
+        data.isHidden is bool &&
+        (!('statusBadge' in data) || data.statusBadge == null || (data.statusBadge is string && data.statusBadge.size() <= 120)) &&
+        (!('importantNotes' in data) || isBoundedStringList(data.importantNotes, 30)) &&
+        (!('extraSections' in data) || isBoundedMapList(data.extraSections, 20)) &&
+        data.sortOrder is number &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidArticle(data, articleId) {
+      return data.keys().hasAll([
+          'id', 'title', 'category', 'excerpt', 'content', 'status', 'isPinned',
+          'images', 'attachments', 'authorName', 'authorRank', 'authorUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'category', 'excerpt', 'content', 'status', 'isPinned',
+          'images', 'attachments', 'authorName', 'authorRank', 'authorUid', 'createdAt', 'updatedAt', 'publishedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == articleId &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 260 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 100 &&
+        data.excerpt is string && data.excerpt.size() <= 1000 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 40000 &&
+        data.status in ['draft', 'published'] &&
+        data.isPinned is bool &&
+        isBoundedMapList(data.images, 20) &&
+        isBoundedMapList(data.attachments, 20) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120 &&
+        data.authorRank is string && data.authorRank.size() <= 100 &&
+        isValidId(data.authorUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('publishedAt' in data) || data.publishedAt == null || (data.publishedAt is string && data.publishedAt.size() <= 64));
+    }
+
+    function isValidLegalDoc(data, docId) {
+      return data.keys().hasAll([
+          'id', 'number', 'title', 'type', 'issuer', 'issueDate', 'effectiveDate',
+          'status', 'summary', 'contentHighlights', 'isPublic', 'sortOrder', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'number', 'title', 'type', 'issuer', 'issueDate', 'effectiveDate',
+          'status', 'summary', 'contentHighlights', 'pdfUrl', 'downloadName', 'attachmentFileId',
+          'isPublic', 'sortOrder', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == docId &&
+        data.number is string && data.number.size() >= 1 && data.number.size() <= 120 &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 300 &&
+        data.type in ['Luật', 'Nghị định', 'Thông tư', 'Quyết định', 'Biểu mẫu', 'Tài liệu hướng dẫn'] &&
+        data.issuer is string && data.issuer.size() >= 1 && data.issuer.size() <= 200 &&
+        data.issueDate is string && data.issueDate.size() <= 40 &&
+        data.effectiveDate is string && data.effectiveDate.size() <= 40 &&
+        data.status in ['Còn hiệu lực', 'Đang cập nhật/xác minh', 'Hết hiệu lực'] &&
+        data.summary is string && data.summary.size() <= 3000 &&
+        isBoundedStringList(data.contentHighlights, 30) &&
+        (!('pdfUrl' in data) || data.pdfUrl == null || isSafeHttpOrRelativeUrl(data.pdfUrl)) &&
+        (!('downloadName' in data) || data.downloadName == null || (data.downloadName is string && data.downloadName.size() <= 200)) &&
+        (!('attachmentFileId' in data) || data.attachmentFileId == null || (data.attachmentFileId is string && data.attachmentFileId.size() <= 128)) &&
+        data.isPublic is bool &&
+        data.sortOrder is number &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFaq(data, faqId) {
+      return data.keys().hasAll(['id', 'category', 'question', 'answer', 'isPublic', 'sortOrder', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'category', 'question', 'answer', 'relatedProcedureSlug', 'isPublic', 'sortOrder', 'updatedByUid', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == faqId &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 120 &&
+        data.question is string && data.question.size() >= 3 && data.question.size() <= 600 &&
+        data.answer is string && data.answer.size() >= 3 && data.answer.size() <= 5000 &&
+        (!('relatedProcedureSlug' in data) || data.relatedProcedureSlug == null || (data.relatedProcedureSlug is string && data.relatedProcedureSlug.size() <= 160)) &&
+        data.isPublic is bool &&
+        data.sortOrder is number &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCitizenInquiry(data, inquiryId) {
+      return data.keys().hasAll(['id', 'ticketCode', 'citizenName', 'citizenPhone', 'citizenEmail', 'question', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ticketCode', 'citizenName', 'citizenPhone', 'citizenEmail', 'question', 'answer', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == inquiryId &&
+        data.ticketCode is string && data.ticketCode.size() >= 3 && data.ticketCode.size() <= 40 && data.ticketCode.matches('^[A-Z0-9\\-]+$') &&
+        data.citizenName is string && data.citizenName.size() >= 2 && data.citizenName.size() <= 120 &&
+        data.citizenPhone is string && data.citizenPhone.size() >= 6 && data.citizenPhone.size() <= 30 &&
+        data.citizenEmail is string && data.citizenEmail.size() <= 254 &&
+        data.question is string && data.question.size() >= 5 && data.question.size() <= 2500 &&
+        (!('answer' in data) || data.answer == null || (data.answer is string && data.answer.size() <= 5000)) &&
+        data.status in ['pending', 'answered'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll(['id', 'timestamp', 'userName', 'userUid', 'action', 'target', 'details', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'timestamp', 'userName', 'userUid', 'action', 'target', 'details', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.id == logId &&
+        data.timestamp is string && data.timestamp.size() >= 1 && data.timestamp.size() <= 64 &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        isValidId(data.userUid) &&
+        data.userUid == request.auth.uid &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 120 &&
+        data.target is string && data.target.size() >= 1 && data.target.size() <= 260 &&
+        data.details is string && data.details.size() >= 1 && data.details.size() <= 1000 &&
+        data.createdAt is timestamp;
+    }
+
+    // ==================== COLLECTION RULES ====================
+
+    // Connection validation document
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    // Admin UID Registry (PII-protected)
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isBootstrapAdmin() || (isVerifiedUser() && request.auth.uid == userId));
+      allow list: if isBootstrapAdmin();
+      allow create: if isValidId(userId) && isBootstrapAdmin() &&
+        isValidAdminRecord(incoming(), userId) && incoming().createdAt == request.time;
+      allow update: if isValidId(userId) && isBootstrapAdmin() &&
+        isValidAdminRecord(incoming(), userId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role']);
+      allow delete: if isValidId(userId) && isBootstrapAdmin();
+    }
+
+    // Officer accounts / RBAC records (PII-protected)
+    match /officers/{officerId} {
+      allow get: if isValidId(officerId) && isAdmin();
+      allow list: if isBootstrapAdmin();
+      allow create: if isValidId(officerId) && isAdmin() &&
+        isValidOfficerRecord(incoming(), officerId) && incoming().updatedAt == request.time;
+      allow update: if isValidId(officerId) && isAdmin() &&
+        isValidOfficerRecord(incoming(), officerId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'rank', 'email', 'role', 'roleLabel', 'status', 'passcodeHint', 'lastLoginAt', 'updatedAt']);
+      allow delete: if isValidId(officerId) && isAdmin();
+    }
+
+    // Portal Configuration (Single canonical document 'main' readable by citizens)
+    match /portal_config/{configId} {
+      allow get: if isValidId(configId) && configId == 'main';
+      allow list: if isBootstrapAdmin();
+      allow create: if isValidId(configId) && configId == 'main' && isAdmin() &&
+        isValidPortalConfig(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(configId) && configId == 'main' && isAdmin() &&
+        isValidPortalConfig(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'header', 'banner', 'home', 'pageBanners', 'proceduresSection',
+          'wizard', 'extraPages', 'contact', 'footer', 'updatedByUid', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Procedures (Citizens see non-hidden; Admins see all)
+    match /procedures/{procedureId} {
+      allow get: if isValidId(procedureId) && (existing().isHidden == false || isAdmin());
+      allow list: if existing().isHidden == false || isBootstrapAdmin();
+      allow create: if isValidId(procedureId) && isAdmin() &&
+        isValidProcedure(incoming(), procedureId) && incoming().updatedAt == request.time;
+      allow update: if isValidId(procedureId) && isAdmin() &&
+        isValidProcedure(incoming(), procedureId) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'slug', 'code', 'title', 'shortDescription', 'category', 'categoryLabel',
+          'targetAudience', 'conditions', 'dossier', 'dossierCount', 'executionMethod',
+          'receptionPlace', 'steps', 'processingTime', 'fee', 'result', 'legalBases',
+          'forms', 'faqs', 'onlineServiceUrl', 'isOfficial', 'lastUpdated', 'isHidden',
+          'statusBadge', 'importantNotes', 'extraSections', 'sortOrder', 'updatedByUid', 'updatedAt'
+        ]);
+      allow delete: if isValidId(procedureId) && isAdmin();
+    }
+
+    // Articles (Public can only read 'published'; Drafts isolated to Admins)
+    match /articles/{articleId} {
+      allow get: if isValidId(articleId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isBootstrapAdmin();
+      allow create: if isValidId(articleId) && isAdmin() &&
+        isValidArticle(incoming(), articleId) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(articleId) && isAdmin() &&
+        isValidArticle(incoming(), articleId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'excerpt', 'content', 'status', 'isPinned',
+          'images', 'attachments', 'authorName', 'authorRank', 'updatedAt', 'publishedAt'
+        ]);
+      allow delete: if isValidId(articleId) && isAdmin();
+    }
+
+    // Legal Documents (Public reference)
+    match /legal_docs/{docId} {
+      allow get: if isValidId(docId) && (existing().isPublic == true || isAdmin());
+      allow list: if existing().isPublic == true || isBootstrapAdmin();
+      allow create: if isValidId(docId) && isAdmin() &&
+        isValidLegalDoc(incoming(), docId) && incoming().updatedAt == request.time;
+      allow update: if isValidId(docId) && isAdmin() &&
+        isValidLegalDoc(incoming(), docId) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'number', 'title', 'type', 'issuer', 'issueDate', 'effectiveDate',
+          'status', 'summary', 'contentHighlights', 'pdfUrl', 'downloadName',
+          'attachmentFileId', 'isPublic', 'sortOrder', 'updatedByUid', 'updatedAt'
+        ]);
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    // FAQs (Public reference)
+    match /faqs/{faqId} {
+      allow get: if isValidId(faqId) && (existing().isPublic == true || isAdmin());
+      allow list: if existing().isPublic == true || isBootstrapAdmin();
+      allow create: if isValidId(faqId) && isAdmin() &&
+        isValidFaq(incoming(), faqId) && incoming().updatedAt == request.time;
+      allow update: if isValidId(faqId) && isAdmin() &&
+        isValidFaq(incoming(), faqId) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'category', 'question', 'answer', 'relatedProcedureSlug', 'isPublic', 'sortOrder', 'updatedByUid', 'updatedAt'
+        ]);
+      allow delete: if isValidId(faqId) && isAdmin();
+    }
+
+    // Citizen Inquiries (PII isolated! Public can strictly CREATE pending tickets only)
+    match /citizen_inquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && isAdmin();
+      allow list: if isBootstrapAdmin();
+      allow create: if isValidId(inquiryId) &&
+        isValidCitizenInquiry(incoming(), inquiryId) &&
+        incoming().status == 'pending' &&
+        (!('answer' in incoming()) || incoming().answer == null) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(inquiryId) && isAdmin() &&
+        isValidCitizenInquiry(incoming(), inquiryId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['answer', 'status', 'updatedAt']);
+      allow delete: if isValidId(inquiryId) && isAdmin();
+    }
+
+    // Audit Logs (Strictly append-only for authenticated admins; zero public read)
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isBootstrapAdmin();
+      allow create: if isValidId(logId) && isAdmin() &&
+        isValidAuditLog(incoming(), logId) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

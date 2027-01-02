@@ -33,7 +33,7 @@ export const INITIAL_LEGAL_DOCS: LegalDocument[] = [
       'Chương II: Hồ sơ, trình tự cấp, đổi, cấp lại giấy phép lái xe tại Công an các tỉnh, thành phố trực thuộc Trung ương.',
       'Chương III: Quy định xử lý dữ liệu và tiếp nhận thủ tục đổi GPLX mức độ 4 toàn trình trên Cổng DVC Bộ Công an.',
       'Chương IV: Quy trình đăng ký, tổ chức kiểm tra lý thuyết và phục hồi điểm GPLX đối với người bị trừ hết 12 điểm.',
-      'Phụ lục I-V: Ban hành hệ thống biểu mẫu đơn đề nghị cấp, đổi, cấp lại và kiểm tra phục hồi điểm GPLX.'
+      'Thông tư 108/2026/TT-BCA: Bãi bỏ thành phần đơn đề nghị giấy, chuyển sang kê khai và đối soát dữ liệu điện tử qua VNeID và Cổng DVC Bộ Công an.'
     ],
     downloadName: 'Thong_tu_108_2026_TT_BCA_Cap_Doi_Phuc_Hoi_Diem_GPLX.pdf'
   },
@@ -99,7 +99,7 @@ export const INITIAL_LEGAL_DOCS: LegalDocument[] = [
     summary: 'Công bố danh mục và nội dung cụ thể của các thủ tục hành chính về cấp, đổi, cấp lại, kiểm tra phục hồi điểm và sát hạch giấy phép lái xe thuộc thẩm quyền tiếp nhận, giải quyết của Công an các tỉnh, thành phố trực thuộc Trung ương.',
     contentHighlights: [
       'Công bố danh mục chuẩn hóa các thủ tục hành chính về GPLX thuộc thẩm quyền Bộ Công an.',
-      'Quy chuẩn hóa thành phần hồ sơ, trình tự tiếp nhận và biểu mẫu thống nhất trên toàn quốc.',
+      'Quy chuẩn hóa thành phần hồ sơ và trình tự tiếp nhận thống nhất trên toàn quốc theo Thông tư 108/2026/TT-BCA.',
       'Bắt buộc liên thông dữ liệu khám sức khỏe điện tử và ứng dụng VNeID trong toàn bộ quy trình tiếp nhận hồ sơ.'
     ],
     downloadName: 'Quyet_dinh_1248_QD_BCA_Cong_Bo_TTHC_GPLX.pdf'

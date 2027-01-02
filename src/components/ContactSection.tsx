@@ -1,4 +1,5 @@
 import React from 'react';
+import { sanitizeSafeHref } from '../utils/safeUrl';
 import { 
   Building, 
   MapPin, 
@@ -7,12 +8,15 @@ import {
   Clock, 
   ShieldCheck, 
   Navigation,
-  FileCheck2,
-  ExternalLink
+  ExternalLink,
+  Share2,
 } from 'lucide-react';
 
 import type { PortalConfig } from '../types';
 import { DEFAULT_PORTAL_CONFIG } from '../data/portalConfigDefaults';
+import { copyShareLink } from '../utils/shareLink';
+import { useToast } from './ToastProvider';
+import { CSGT_IMAGES, resolveCsgtImageUrl } from '../utils/csgtImages';
 
 interface ContactSectionProps {
   config?: PortalConfig;
@@ -21,33 +25,54 @@ interface ContactSectionProps {
 export const ContactSection: React.FC<ContactSectionProps> = ({
   config = DEFAULT_PORTAL_CONFIG,
 }) => {
+  const { showToast } = useToast();
   const banner = config.pageBanners.contact;
   const c = config.contact;
 
   return (
     <div className="space-y-10 animate-fadeIn max-w-6xl mx-auto">
       {/* Header Banner */}
-      <div className="bg-gradient-to-r from-[#0b1e3d] via-[#0f2b5c] to-[#8b151b] text-white p-6 sm:p-8 rounded-2xl shadow-xs border-b-4 border-amber-400">
-        <div className="max-w-3xl space-y-2">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#991b1b] border border-amber-400/50 text-amber-300 rounded-full text-xs font-bold uppercase tracking-wider">
-            <Building className="w-3.5 h-3.5" />
-            <span>{banner.badge}</span>
+      <div className="relative overflow-hidden bg-[#0b1e3d] text-white p-6 sm:p-8 rounded-2xl shadow-xs border-b-4 border-amber-400">
+        <img
+          src={CSGT_IMAGES.adminDesk}
+          alt="Bộ phận Một cửa – Đội sát hạch cấp GPLX Phòng CSGT Đà Nẵng"
+          className="absolute inset-0 w-full h-full object-cover object-center opacity-30 pointer-events-none select-none"
+          referrerPolicy="no-referrer"
+        />
+        <div
+          className="absolute inset-0 bg-gradient-to-r from-[#0b1e3d]/92 via-[#0f2b5c]/85 to-[#8b151b]/80 pointer-events-none"
+          aria-hidden="true"
+        />
+        <div className="relative flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div className="max-w-3xl space-y-2">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#991b1b] border border-amber-400/50 text-amber-300 rounded-full text-xs font-bold uppercase tracking-wider">
+              <Building className="w-3.5 h-3.5" />
+              <span>{banner.badge}</span>
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+              {banner.title} <span className="text-amber-300">{banner.titleHighlight}</span>
+            </h1>
+            <p className="text-xs sm:text-sm text-blue-50 leading-relaxed font-normal">
+              {banner.description}
+            </p>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
-            {banner.title} <span className="text-amber-300">{banner.titleHighlight}</span>
-          </h1>
-          <p className="text-xs sm:text-sm text-blue-50 leading-relaxed font-normal">
-            {banner.description}
-          </p>
+          <button
+            type="button"
+            onClick={() => copyShareLink('/lien-he', 'trang Liên hệ & Trụ sở', showToast)}
+            className="self-start md:self-auto px-3.5 py-2 bg-white/10 hover:bg-white/20 text-amber-200 border border-amber-300/40 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            <span>Sao chép link liên hệ</span>
+          </button>
         </div>
       </div>
 
       {/* City Civic Photo & Key Trust Notice */}
-      <div className="relative rounded-2xl overflow-hidden shadow-lg border border-slate-200">
+      <div className="relative rounded-2xl overflow-hidden shadow-lg border border-slate-200 bg-[#0b1e3d]">
         <img
-          src={c.civicImageUrl}
+          src={resolveCsgtImageUrl(c.civicImageUrl, 'drivingYard')}
           alt={c.civicCaption}
-          className="w-full h-56 sm:h-72 object-cover object-center"
+          className="w-full h-60 sm:h-80 object-cover object-center"
           referrerPolicy="no-referrer"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-[#0b1e3d]/90 via-[#0b1e3d]/40 to-transparent flex items-end p-6">
@@ -125,38 +150,38 @@ export const ContactSection: React.FC<ContactSectionProps> = ({
       </div>
 
       {/* Online Hotline Notice */}
-      <div className="bg-slate-50 border border-slate-200 p-6 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-4 text-xs">
-        <div className="flex items-center gap-3">
+      <div className="bg-slate-50 border border-slate-200 p-4 sm:p-6 rounded-2xl flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs">
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
           <ShieldCheck className="w-8 h-8 text-[#0f2b5c] shrink-0" />
-          <div className="space-y-0.5">
+          <div className="space-y-0.5 min-w-0">
             <strong className="text-sm font-bold text-slate-900 block">
               {c.complaintTitle}
             </strong>
-            <span className="text-slate-600">
+            <span className="text-slate-600 block">
               {c.complaintDesc}: <strong className="font-mono tabular-nums text-slate-900">{c.complaintHotline}</strong>
             </span>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0 w-full lg:w-auto">
           <a
-            href={c.vneTrafficUrl}
+            href={sanitizeSafeHref(c.vneTrafficUrl)}
             target="_blank"
-            rel="noreferrer"
-            className="px-4 py-2.5 bg-white hover:bg-amber-50 text-[#991b1b] border border-[#991b1b]/30 font-semibold rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shadow-xs"
+            rel="noopener noreferrer"
+            className="w-full sm:w-auto justify-center px-4 py-2.5 bg-white hover:bg-amber-50 text-[#991b1b] border border-[#991b1b]/30 font-semibold rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
           >
             <span>{c.vneTrafficLabel}</span>
-            <ExternalLink className="w-3.5 h-3.5" />
+            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
           </a>
 
           <a
-            href={c.dvcUrl}
+            href={sanitizeSafeHref(c.dvcUrl)}
             target="_blank"
-            rel="noreferrer"
-            className="px-4 py-2.5 bg-[#0f2b5c] hover:bg-[#163b7d] text-white font-semibold rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shadow-xs"
+            rel="noopener noreferrer"
+            className="w-full sm:w-auto justify-center px-4 py-2.5 bg-[#0f2b5c] hover:bg-[#163b7d] text-white font-semibold rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
           >
             <span>{c.dvcLabel}</span>
-            <ExternalLink className="w-3.5 h-3.5" />
+            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
           </a>
         </div>
       </div>

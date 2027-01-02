@@ -6,14 +6,11 @@ import {
   ClipboardList,
   Compass,
   Edit3,
-  Eye,
-  FileText,
   Home,
   Image as ImageIcon,
   Layout,
   MapPin,
   PanelBottom,
-  Paperclip,
   Plus,
   RotateCcw,
   Save,
@@ -23,24 +20,25 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AdminUser,
+  BannerHeroSlide,
   OverdueTierConfig,
   PageBannerCopy,
   PortalConfig,
   PortalPageBannersConfig,
   Procedure,
-  ProcedureForm,
   WizardSituationCase,
 } from '../types';
 import {
-  createAdminForm,
-  deleteAdminForm,
   resetAdminPortalConfig,
-  updateAdminForm,
   updateAdminPortalConfig,
   uploadAdminFiles,
 } from '../services/api';
+import {
+  resetPortalConfigSectionInFirestore,
+  savePortalConfigToFirestore,
+} from '../services/firestorePortal';
 import { useToast } from './ToastProvider';
-import { FormPreviewModal } from './FormPreviewModal';
 
 export type ConfigSubTab =
   | 'header'
@@ -48,14 +46,14 @@ export type ConfigSubTab =
   | 'home'
   | 'proceduresSection'
   | 'wizardAndExtra'
-  | 'forms'
   | 'contact'
   | 'footer';
 
 interface AdminPortalConfigTabProps {
   config: PortalConfig;
-  forms: ProcedureForm[];
   procedures: Procedure[];
+  officer: AdminUser;
+  authMode?: 'firebase' | 'passcode';
   canEdit: boolean;
   isAdmin: boolean;
   initialSubTab?: ConfigSubTab;
@@ -63,7 +61,6 @@ interface AdminPortalConfigTabProps {
   sectionTitle?: string;
   sectionSubtitle?: string;
   onConfigSaved: (next: PortalConfig) => void;
-  onReload: () => Promise<void>;
   openConfirm: (opts: {
     title: string;
     message: string;
@@ -84,8 +81,9 @@ const PAGE_BANNER_LABELS: Array<{ key: keyof PortalPageBannersConfig; label: str
 
 export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
   config,
-  forms,
   procedures,
+  officer,
+  authMode = 'firebase',
   canEdit,
   isAdmin,
   initialSubTab,
@@ -93,7 +91,6 @@ export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
   sectionTitle,
   sectionSubtitle,
   onConfigSaved,
-  onReload,
   openConfirm,
 }) => {
   const { showToast } = useToast();
@@ -103,15 +100,6 @@ export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
   const [draft, setDraft] = useState<PortalConfig>(() => JSON.parse(JSON.stringify(config)));
   const [isSavingSection, setIsSavingSection] = useState(false);
   const [uploadingField, setUploadingField] = useState<string | null>(null);
-
-  // Forms CRUD Modal State
-  const [previewForm, setPreviewForm] = useState<ProcedureForm | null>(null);
-  const [editingFormModal, setEditingFormModal] = useState<{
-    isNew: boolean;
-    data: ProcedureForm;
-  } | null>(null);
-  const [isSavingForm, setIsSavingForm] = useState(false);
-  const [isUploadingFormFile, setIsUploadingFormFile] = useState(false);
 
   useEffect(() => {
     setDraft(JSON.parse(JSON.stringify(config)));
@@ -132,12 +120,29 @@ export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
     if (!canEdit || isSavingSection) return;
     setIsSavingSection(true);
     try {
-      const updated = await updateAdminPortalConfig(payload, sectionLabel);
+      const normalizedPayload = { ...payload };
+      if (normalizedPayload.banner) {
+        const slides = (normalizedPayload.banner.heroSlides || []).filter((s) => s.url.trim());
+        const firstSlide = slides[0];
+        normalizedPayload.banner = {
+          ...normalizedPayload.banner,
+          heroSlides: slides,
+          heroPhotoUrl: firstSlide ? firstSlide.url : normalizedPayload.banner.heroPhotoUrl,
+          heroPhotoBadge: firstSlide?.badge ?? normalizedPayload.banner.heroPhotoBadge,
+          heroPhotoCaption: firstSlide?.caption ?? normalizedPayload.banner.heroPhotoCaption,
+        };
+      }
+      const updated =
+        authMode === 'passcode'
+          ? await updateAdminPortalConfig(normalizedPayload, sectionLabel)
+          : await savePortalConfigToFirestore(normalizedPayload, draft, officer, sectionLabel);
       onConfigSaved(updated);
       showToast(
         'success',
         `Đã lưu cấu hình ${sectionLabel}`,
-        'Mọi thay đổi đã được đồng bộ ngay lên Cổng Người dân.'
+        authMode === 'passcode'
+          ? 'Mọi thay đổi đã được lưu và áp dụng ngay lên Cổng Người dân.'
+          : 'Mọi thay đổi đã được đồng bộ ngay lên Cloud Firestore & Cổng Người dân.'
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể lưu cấu hình cổng.';
@@ -156,7 +161,10 @@ export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
       variant: 'warning',
       action: async () => {
         try {
-          const updated = await resetAdminPortalConfig(section);
+          const updated =
+            authMode === 'passcode'
+              ? await resetAdminPortalConfig(section)
+              : await resetPortalConfigSectionInFirestore(draft, officer, section);
           onConfigSaved(updated);
           showToast('success', `Đã khôi phục mặc định ${label}`);
         } catch (err) {
@@ -177,7 +185,10 @@ export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
       variant: 'warning',
       action: async () => {
         try {
-          const updated = await resetAdminPortalConfig();
+          const updated =
+            authMode === 'passcode'
+              ? await resetAdminPortalConfig()
+              : await resetPortalConfigSectionInFirestore(draft, officer);
           onConfigSaved(updated);
           showToast('success', 'Đã khôi phục toàn bộ cấu hình Cổng về mặc định');
         } catch (err) {
@@ -212,84 +223,57 @@ export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
     }
   };
 
-  // Administrative Forms Handlers
-  const handleUploadFormAttachment = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0 || !editingFormModal) return;
-    setIsUploadingFormFile(true);
+  const handleMultipleHeroSlidesUpload = async (fileList: FileList | null) => {
+    if (!canEdit || !fileList || fileList.length === 0) return;
+    setUploadingField('heroSlides');
     try {
-      const uploaded = await uploadAdminFiles([files[0]]);
-      if (uploaded[0]) {
-        const ext = uploaded[0].originalName.toLowerCase().endsWith('.docx') ||
-          uploaded[0].originalName.toLowerCase().endsWith('.doc')
-          ? 'DOCX'
-          : 'PDF';
-        setEditingFormModal({
-          ...editingFormModal,
-          data: {
-            ...editingFormModal.data,
-            attachmentFileId: uploaded[0].id,
-            downloadName: uploaded[0].originalName,
-            type: ext,
+      const uploaded = await uploadAdminFiles(fileList);
+      const imageFiles = uploaded.filter((f) => f.kind === 'image');
+      if (imageFiles.length === 0) {
+        showToast('warning', 'Định dạng không hợp lệ', 'Vui lòng chọn tệp hình ảnh (JPG, PNG, WEBP).');
+        return;
+      }
+      setDraft((prev) => {
+        const existingSlides: BannerHeroSlide[] =
+          prev.banner.heroSlides && prev.banner.heroSlides.length > 0
+            ? prev.banner.heroSlides
+            : prev.banner.heroPhotoUrl
+              ? [
+                  {
+                    id: 'slide-default-1',
+                    url: prev.banner.heroPhotoUrl,
+                    badge: prev.banner.heroPhotoBadge,
+                    caption: prev.banner.heroPhotoCaption,
+                  },
+                ]
+              : [];
+        const appended: BannerHeroSlide[] = imageFiles.map((f, idx) => ({
+          id: `slide-${Date.now()}-${idx}`,
+          url: f.url,
+          badge: prev.banner.heroPhotoBadge || 'Phục vụ nhân dân tận tình, chu đáo',
+          caption: f.originalName.replace(/\.[^/.]+$/, '') || prev.banner.heroPhotoCaption,
+        }));
+        const nextSlides = [...existingSlides, ...appended];
+        return {
+          ...prev,
+          banner: {
+            ...prev.banner,
+            heroSlides: nextSlides,
+            heroPhotoUrl: nextSlides[0]?.url || prev.banner.heroPhotoUrl,
           },
-        });
-        showToast('success', 'Đã đính kèm tệp biểu mẫu', uploaded[0].originalName);
-      }
+        };
+      });
+      showToast(
+        'success',
+        `Đã tải lên ${imageFiles.length} ảnh vào trình chiếu Banner`,
+        'Nhấn "Lưu Banner & Hình ảnh" ở cuối mục để cập nhật ra Cổng Người dân.'
+      );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Tải tệp biểu mẫu thất bại.';
-      showToast('error', 'Lỗi tải tệp', msg);
+      const msg = err instanceof Error ? err.message : 'Không thể tải danh sách hình ảnh lên máy chủ.';
+      showToast('error', 'Tải ảnh thất bại', msg);
     } finally {
-      setIsUploadingFormFile(false);
-      e.target.value = '';
+      setUploadingField(null);
     }
-  };
-
-  const handleSaveFormModal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingFormModal || !canEdit || isSavingForm) return;
-    setIsSavingForm(true);
-    try {
-      const payload = {
-        ...editingFormModal.data,
-        code: editingFormModal.data.code.trim(),
-        name: editingFormModal.data.name.trim(),
-        description: editingFormModal.data.description.trim(),
-      };
-      if (editingFormModal.isNew) {
-        await createAdminForm(payload);
-        showToast('success', 'Đã thêm biểu mẫu hành chính mới', payload.name);
-      } else {
-        await updateAdminForm(payload.id, payload);
-        showToast('success', 'Đã cập nhật biểu mẫu hành chính', payload.name);
-      }
-      setEditingFormModal(null);
-      await onReload();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Không thể lưu biểu mẫu.';
-      showToast('error', 'Lưu biểu mẫu thất bại', msg);
-    } finally {
-      setIsSavingForm(false);
-    }
-  };
-
-  const handleDeleteFormItem = (form: ProcedureForm) => {
-    if (!isAdmin) return;
-    openConfirm({
-      title: 'Xác nhận xóa biểu mẫu hành chính',
-      message: `Đồng chí có chắc chắn muốn xóa biểu mẫu "${form.name}" (${form.code}) khỏi danh mục tải về công khai?`,
-      confirmLabel: 'Xóa biểu mẫu',
-      variant: 'danger',
-      action: async () => {
-        try {
-          await deleteAdminForm(form.id);
-          showToast('success', 'Đã xóa biểu mẫu', form.name);
-          await onReload();
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Không thể xóa biểu mẫu.';
-          showToast('error', 'Xóa thất bại', msg);
-        }
-      },
-    });
   };
 
   const updatePageBannerField = (
@@ -315,7 +299,6 @@ export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
     { id: 'home', label: 'Trang chủ & Tiêu đề trang', icon: Home },
     { id: 'proceduresSection', label: 'Mục Thủ tục GPLX', icon: ClipboardList },
     { id: 'wizardAndExtra', label: 'Tra cứu & Các trang khác', icon: Compass },
-    { id: 'forms', label: `Biểu mẫu tải về (${forms.length})`, icon: FileText },
     { id: 'contact', label: 'Liên hệ & Trụ sở', icon: MapPin },
     { id: 'footer', label: 'Chân trang & Liên kết', icon: PanelBottom },
   ];
@@ -334,7 +317,7 @@ export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
             {sectionSubtitle ||
-              'Chỉnh sửa trực tiếp văn bản hiển thị, hình ảnh minh họa, địa chỉ trụ sở, liên kết VNeTraffic và kho biểu mẫu tải về.'}
+              'Chỉnh sửa trực tiếp văn bản hiển thị, hình ảnh minh họa, địa chỉ trụ sở và liên kết VNeTraffic.'}
           </p>
         </div>
 
@@ -685,74 +668,173 @@ export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
             </div>
 
             <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
-              <div className="font-bold text-[#0b1e3d]">Ảnh minh họa Cán bộ / Bộ phận Một cửa</div>
-              <div className="aspect-16/7 rounded-xl overflow-hidden border border-slate-300 bg-slate-900">
-                <img
-                  src={draft.banner.heroPhotoUrl}
-                  alt="Ảnh minh họa cán bộ"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  disabled={!canEdit}
-                  value={draft.banner.heroPhotoUrl}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      banner: { ...draft.banner, heroPhotoUrl: e.target.value },
-                    })
-                  }
-                  className="flex-1 bg-white border border-slate-300 rounded-lg px-2.5 py-2 font-mono text-[11px]"
-                />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-[#0b1e3d]">
+                    Trình chiếu nhiều ảnh minh họa Banner ({(draft.banner.heroSlides || []).length} ảnh)
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Có thể tải nhiều ảnh cùng lúc để chạy trình chiếu tự động trên Banner trang chủ.
+                  </p>
+                </div>
+
                 {canEdit && (
-                  <label className="px-3 py-2 bg-[#991b1b] text-white rounded-lg font-semibold cursor-pointer inline-flex items-center gap-1 shrink-0">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>{uploadingField === 'heroPhoto' ? 'Đang tải...' : 'Tải ảnh'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) =>
-                        handleImageUpload('heroPhoto', e.target.files, (url) =>
-                          setDraft((prev) => ({
-                            ...prev,
-                            banner: { ...prev.banner, heroPhotoUrl: url },
-                          }))
-                        )
-                      }
-                    />
-                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="px-3 py-1.5 bg-[#991b1b] hover:bg-red-800 text-white rounded-lg font-semibold cursor-pointer inline-flex items-center gap-1.5">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploadingField === 'heroSlides' ? 'Đang tải...' : 'Tải nhiều ảnh'}</span>
+                      <input
+                        type="file"
+                        multiple
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => handleMultipleHeroSlidesUpload(e.target.files)}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const existing = draft.banner.heroSlides || [];
+                        setDraft({
+                          ...draft,
+                          banner: {
+                            ...draft.banner,
+                            heroSlides: [
+                              ...existing,
+                              {
+                                id: `slide-${Date.now()}`,
+                                url: '',
+                                badge: draft.banner.heroPhotoBadge || 'Phục vụ nhân dân tận tình, chu đáo',
+                                caption: 'Hoạt động tiếp nhận hồ sơ GPLX Phòng CSGT Đà Nẵng',
+                              },
+                            ],
+                          },
+                        });
+                      }}
+                      className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-[#0f2b5c] border border-slate-300 rounded-lg font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Thêm URL</span>
+                    </button>
+                  </div>
                 )}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  disabled={!canEdit}
-                  value={draft.banner.heroPhotoBadge}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      banner: { ...draft.banner, heroPhotoBadge: e.target.value },
-                    })
-                  }
-                  placeholder="Nhãn nhỏ trên ảnh..."
-                  className="bg-white border border-slate-300 rounded-lg p-2"
-                />
-                <input
-                  type="text"
-                  disabled={!canEdit}
-                  value={draft.banner.heroPhotoCaption}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      banner: { ...draft.banner, heroPhotoCaption: e.target.value },
-                    })
-                  }
-                  placeholder="Chú thích ảnh..."
-                  className="bg-white border border-slate-300 rounded-lg p-2"
-                />
+
+              <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
+                {(draft.banner.heroSlides || []).map((slide, sIdx) => {
+                  const slidesList = draft.banner.heroSlides || [];
+                  return (
+                    <div
+                      key={slide.id || sIdx}
+                      className="p-3 bg-white border border-slate-200 rounded-xl space-y-2.5 shadow-2xs"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="w-20 h-14 rounded-lg overflow-hidden bg-slate-900 border border-slate-200 shrink-0">
+                          {slide.url ? (
+                            <img
+                              src={slide.url}
+                              alt={slide.caption || `Ảnh ${sIdx + 1}`}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-400">
+                              Trống
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-[#0f2b5c]">
+                              Ảnh #{sIdx + 1}
+                            </span>
+                            {canEdit && (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={sIdx === 0}
+                                  onClick={() => {
+                                    const next = [...slidesList];
+                                    const [moved] = next.splice(sIdx, 1);
+                                    next.splice(sIdx - 1, 0, moved);
+                                    setDraft({ ...draft, banner: { ...draft.banner, heroSlides: next } });
+                                  }}
+                                  className="p-1 text-slate-500 hover:bg-slate-100 rounded disabled:opacity-30 cursor-pointer"
+                                  title="Đưa lên trước"
+                                >
+                                  <ArrowUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={sIdx === slidesList.length - 1}
+                                  onClick={() => {
+                                    const next = [...slidesList];
+                                    const [moved] = next.splice(sIdx, 1);
+                                    next.splice(sIdx + 1, 0, moved);
+                                    setDraft({ ...draft, banner: { ...draft.banner, heroSlides: next } });
+                                  }}
+                                  className="p-1 text-slate-500 hover:bg-slate-100 rounded disabled:opacity-30 cursor-pointer"
+                                  title="Đưa xuống sau"
+                                >
+                                  <ArrowDown className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={slidesList.length <= 1}
+                                  onClick={() => {
+                                    const next = slidesList.filter((_, i) => i !== sIdx);
+                                    setDraft({ ...draft, banner: { ...draft.banner, heroSlides: next } });
+                                  }}
+                                  className="p-1 text-red-600 hover:bg-red-50 rounded disabled:opacity-30 cursor-pointer"
+                                  title="Xóa ảnh khỏi trình chiếu"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          <input
+                            type="text"
+                            disabled={!canEdit}
+                            value={slide.url}
+                            onChange={(e) => {
+                              const next = [...slidesList];
+                              next[sIdx] = { ...next[sIdx], url: e.target.value };
+                              setDraft({ ...draft, banner: { ...draft.banner, heroSlides: next } });
+                            }}
+                            placeholder="Đường dẫn ảnh (URL)..."
+                            className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
+                          />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          disabled={!canEdit}
+                          value={slide.badge || ''}
+                          onChange={(e) => {
+                            const next = [...slidesList];
+                            next[sIdx] = { ...next[sIdx], badge: e.target.value };
+                            setDraft({ ...draft, banner: { ...draft.banner, heroSlides: next } });
+                          }}
+                          placeholder="Nhãn nhỏ trên ảnh..."
+                          className="bg-slate-50 border border-slate-300 rounded-lg p-2"
+                        />
+                        <input
+                          type="text"
+                          disabled={!canEdit}
+                          value={slide.caption || ''}
+                          onChange={(e) => {
+                            const next = [...slidesList];
+                            next[sIdx] = { ...next[sIdx], caption: e.target.value };
+                            setDraft({ ...draft, banner: { ...draft.banner, heroSlides: next } });
+                          }}
+                          placeholder="Chú thích ảnh..."
+                          className="bg-slate-50 border border-slate-300 rounded-lg p-2"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -1189,38 +1271,298 @@ export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-slate-100">
-              <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
-                <div className="font-bold text-[#0b1e3d]">Thẻ Biểu mẫu hành chính</div>
+            {/* Danh sách cơ sở khám chữa bệnh & điểm cấp đổi, cấp lại GPLX trên địa bàn TP Đà Nẵng */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3 border-t border-slate-100">
+              <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-bold text-[#0b1e3d]">
+                    Cơ sở khám chữa bệnh tại TP Đà Nẵng ({(draft.home.medicalFacilities || []).length})
+                  </div>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          home: {
+                            ...draft.home,
+                            medicalFacilities: [
+                              ...(draft.home.medicalFacilities || []),
+                              { name: '', address: '', phone: '', note: '' },
+                            ],
+                          },
+                        })
+                      }
+                      className="px-2.5 py-1 bg-[#0f2b5c] text-white rounded-lg font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Thêm cơ sở</span>
+                    </button>
+                  )}
+                </div>
+
                 <input
                   type="text"
                   disabled={!canEdit}
-                  value={draft.home.formsCardTitle}
+                  value={draft.home.medicalFacilitiesTitle || ''}
                   onChange={(e) =>
-                    setDraft({ ...draft, home: { ...draft.home, formsCardTitle: e.target.value } })
+                    setDraft({
+                      ...draft,
+                      home: { ...draft.home, medicalFacilitiesTitle: e.target.value },
+                    })
                   }
+                  placeholder="Tiêu đề mục cơ sở khám chữa bệnh"
                   className="w-full bg-white border border-slate-300 rounded-lg p-2 font-bold"
-                />
-                <input
-                  type="text"
-                  disabled={!canEdit}
-                  value={draft.home.formsCardBadge}
-                  onChange={(e) =>
-                    setDraft({ ...draft, home: { ...draft.home, formsCardBadge: e.target.value } })
-                  }
-                  className="w-full bg-white border border-slate-300 rounded-lg p-2"
                 />
                 <textarea
                   rows={2}
                   disabled={!canEdit}
-                  value={draft.home.formsCardDesc}
+                  value={draft.home.medicalFacilitiesSubtitle || ''}
                   onChange={(e) =>
-                    setDraft({ ...draft, home: { ...draft.home, formsCardDesc: e.target.value } })
+                    setDraft({
+                      ...draft,
+                      home: { ...draft.home, medicalFacilitiesSubtitle: e.target.value },
+                    })
                   }
+                  placeholder="Mô tả ngắn"
                   className="w-full bg-white border border-slate-300 rounded-lg p-2"
                 />
+
+                <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  {(draft.home.medicalFacilities || []).map((fac, idx) => (
+                    <div
+                      key={idx}
+                      className="p-2.5 bg-white border border-slate-200 rounded-lg space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[11px] text-[#0f2b5c]">Cơ sở #{idx + 1}</span>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft({
+                                ...draft,
+                                home: {
+                                  ...draft.home,
+                                  medicalFacilities: (draft.home.medicalFacilities || []).filter(
+                                    (_, i) => i !== idx
+                                  ),
+                                },
+                              })
+                            }
+                            className="text-red-600 hover:bg-red-50 p-1 rounded cursor-pointer"
+                            title="Xóa cơ sở này"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="text"
+                        disabled={!canEdit}
+                        value={fac.name}
+                        onChange={(e) => {
+                          const next = [...(draft.home.medicalFacilities || [])];
+                          next[idx] = { ...next[idx], name: e.target.value };
+                          setDraft({ ...draft, home: { ...draft.home, medicalFacilities: next } });
+                        }}
+                        placeholder="Tên bệnh viện / cơ sở y tế"
+                        className="w-full bg-slate-50 border border-slate-300 rounded p-1.5 font-semibold"
+                      />
+                      <input
+                        type="text"
+                        disabled={!canEdit}
+                        value={fac.address}
+                        onChange={(e) => {
+                          const next = [...(draft.home.medicalFacilities || [])];
+                          next[idx] = { ...next[idx], address: e.target.value };
+                          setDraft({ ...draft, home: { ...draft.home, medicalFacilities: next } });
+                        }}
+                        placeholder="Địa chỉ"
+                        className="w-full bg-slate-50 border border-slate-300 rounded p-1.5"
+                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        <input
+                          type="text"
+                          disabled={!canEdit}
+                          value={fac.phone || ''}
+                          onChange={(e) => {
+                            const next = [...(draft.home.medicalFacilities || [])];
+                            next[idx] = { ...next[idx], phone: e.target.value };
+                            setDraft({ ...draft, home: { ...draft.home, medicalFacilities: next } });
+                          }}
+                          placeholder="Số điện thoại"
+                          className="w-full bg-slate-50 border border-slate-300 rounded p-1.5"
+                        />
+                        <input
+                          type="text"
+                          disabled={!canEdit}
+                          value={fac.note || ''}
+                          onChange={(e) => {
+                            const next = [...(draft.home.medicalFacilities || [])];
+                            next[idx] = { ...next[idx], note: e.target.value };
+                            setDraft({ ...draft, home: { ...draft.home, medicalFacilities: next } });
+                          }}
+                          placeholder="Ghi chú (VD: Liên thông GKSK điện tử)"
+                          className="w-full bg-slate-50 border border-slate-300 rounded p-1.5"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
 
+              <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-bold text-[#0b1e3d]">
+                    Điểm cấp đổi, cấp lại GPLX tại TP Đà Nẵng ({(draft.home.gplxPoints || []).length})
+                  </div>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          home: {
+                            ...draft.home,
+                            gplxPoints: [
+                              ...(draft.home.gplxPoints || []),
+                              { name: '', address: '', phone: '0236.3821.306', hours: '', scope: '' },
+                            ],
+                          },
+                        })
+                      }
+                      className="px-2.5 py-1 bg-[#0f2b5c] text-white rounded-lg font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Thêm điểm</span>
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  type="text"
+                  disabled={!canEdit}
+                  value={draft.home.gplxPointsTitle || ''}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      home: { ...draft.home, gplxPointsTitle: e.target.value },
+                    })
+                  }
+                  placeholder="Tiêu đề mục điểm cấp đổi GPLX"
+                  className="w-full bg-white border border-slate-300 rounded-lg p-2 font-bold"
+                />
+                <textarea
+                  rows={2}
+                  disabled={!canEdit}
+                  value={draft.home.gplxPointsSubtitle || ''}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      home: { ...draft.home, gplxPointsSubtitle: e.target.value },
+                    })
+                  }
+                  placeholder="Mô tả ngắn"
+                  className="w-full bg-white border border-slate-300 rounded-lg p-2"
+                />
+
+                <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  {(draft.home.gplxPoints || []).map((pt, idx) => (
+                    <div
+                      key={idx}
+                      className="p-2.5 bg-white border border-slate-200 rounded-lg space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[11px] text-[#0f2b5c]">Điểm tiếp nhận #{idx + 1}</span>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft({
+                                ...draft,
+                                home: {
+                                  ...draft.home,
+                                  gplxPoints: (draft.home.gplxPoints || []).filter((_, i) => i !== idx),
+                                },
+                              })
+                            }
+                            className="text-red-600 hover:bg-red-50 p-1 rounded cursor-pointer"
+                            title="Xóa điểm này"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="text"
+                        disabled={!canEdit}
+                        value={pt.name}
+                        onChange={(e) => {
+                          const next = [...(draft.home.gplxPoints || [])];
+                          next[idx] = { ...next[idx], name: e.target.value };
+                          setDraft({ ...draft, home: { ...draft.home, gplxPoints: next } });
+                        }}
+                        placeholder="Tên điểm tiếp nhận"
+                        className="w-full bg-slate-50 border border-slate-300 rounded p-1.5 font-semibold"
+                      />
+                      <input
+                        type="text"
+                        disabled={!canEdit}
+                        value={pt.address}
+                        onChange={(e) => {
+                          const next = [...(draft.home.gplxPoints || [])];
+                          next[idx] = { ...next[idx], address: e.target.value };
+                          setDraft({ ...draft, home: { ...draft.home, gplxPoints: next } });
+                        }}
+                        placeholder="Địa chỉ hoặc URL trực tuyến"
+                        className="w-full bg-slate-50 border border-slate-300 rounded p-1.5"
+                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        <input
+                          type="text"
+                          disabled={!canEdit}
+                          value={pt.phone || ''}
+                          onChange={(e) => {
+                            const next = [...(draft.home.gplxPoints || [])];
+                            next[idx] = { ...next[idx], phone: e.target.value };
+                            setDraft({ ...draft, home: { ...draft.home, gplxPoints: next } });
+                          }}
+                          placeholder="Điện thoại"
+                          className="w-full bg-slate-50 border border-slate-300 rounded p-1.5"
+                        />
+                        <input
+                          type="text"
+                          disabled={!canEdit}
+                          value={pt.hours || ''}
+                          onChange={(e) => {
+                            const next = [...(draft.home.gplxPoints || [])];
+                            next[idx] = { ...next[idx], hours: e.target.value };
+                            setDraft({ ...draft, home: { ...draft.home, gplxPoints: next } });
+                          }}
+                          placeholder="Giờ tiếp nhận"
+                          className="w-full bg-slate-50 border border-slate-300 rounded p-1.5"
+                        />
+                      </div>
+                      <input
+                        type="text"
+                        disabled={!canEdit}
+                        value={pt.scope || ''}
+                        onChange={(e) => {
+                          const next = [...(draft.home.gplxPoints || [])];
+                          next[idx] = { ...next[idx], scope: e.target.value };
+                          setDraft({ ...draft, home: { ...draft.home, gplxPoints: next } });
+                        }}
+                        placeholder="Phạm vi tiếp nhận (VD: Cấp đổi, cấp lại GPLX...)"
+                        className="w-full bg-slate-50 border border-slate-300 rounded p-1.5"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 pt-3 border-t border-slate-100">
               <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
                 <div className="font-bold text-[#0b1e3d]">Thẻ Căn cứ pháp lý</div>
                 <input
@@ -1340,121 +1682,6 @@ export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
       )}
 
       {/* ================================================================= */}
-      {/* SUBTAB 4: ADMINISTRATIVE FORMS CRUD + FILE UPLOAD */}
-      {/* ================================================================= */}
-      {subTab === 'forms' && (
-        <div className="space-y-4 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-            <div>
-              <h3 className="text-sm font-bold text-[#0b1e3d]">
-                Quản lý Biểu mẫu hành chính tải về ({forms.length})
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Hiển thị trên Trang chủ và cho phép công dân xem trước, in hoặc tải trực tiếp tệp PDF / DOCX gốc.
-              </p>
-            </div>
-            {canEdit && (
-              <button
-                type="button"
-                onClick={() =>
-                  setEditingFormModal({
-                    isNew: true,
-                    data: {
-                      id: `form-${Date.now()}`,
-                      code: 'Mẫu Đề nghị mới',
-                      name: '',
-                      description: '',
-                      type: 'PDF',
-                      samplePreviewText: '',
-                    },
-                  })
-                }
-                className="px-4 py-2 bg-[#0f2b5c] hover:bg-[#163b7d] text-white font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Thêm biểu mẫu mới</span>
-              </button>
-            )}
-          </div>
-
-          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left border-collapse">
-                <thead className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200">
-                  <tr>
-                    <th className="py-3 px-4">Ký hiệu mẫu</th>
-                    <th className="py-3 px-4">Tên biểu mẫu</th>
-                    <th className="py-3 px-4">Định dạng</th>
-                    <th className="py-3 px-4">Tệp đính kèm</th>
-                    <th className="py-3 px-4 text-right">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {forms.map((f) => (
-                    <tr key={f.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4 font-mono font-bold text-[#0f2b5c] whitespace-nowrap">
-                        {f.code}
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="font-bold text-slate-900">{f.name}</div>
-                        <div className="text-slate-500 text-[11px] line-clamp-1">{f.description}</div>
-                      </td>
-                      <td className="py-3 px-4 font-semibold">{f.type}</td>
-                      <td className="py-3 px-4">
-                        {f.attachmentFileId ? (
-                          <a
-                            href={`/api/files/${f.attachmentFileId}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-blue-800 hover:underline font-semibold inline-flex items-center gap-1"
-                          >
-                            <Paperclip className="w-3.5 h-3.5" />
-                            <span>{f.downloadName || 'Tệp đính kèm'}</span>
-                          </a>
-                        ) : (
-                          <span className="text-slate-400">Văn bản xem trước</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap space-x-1">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewForm(f)}
-                          className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
-                          title="Xem trước biểu mẫu"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
-                        {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() => setEditingFormModal({ isNew: false, data: { ...f } })}
-                            className="p-1.5 text-blue-700 hover:bg-blue-50 rounded cursor-pointer"
-                            title="Chỉnh sửa biểu mẫu"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-                        )}
-                        {isAdmin && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteFormItem(f)}
-                            className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
-                            title="Xóa biểu mẫu"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ================================================================= */}
       {/* SUBTAB 5: CONTACT & RECEPTION BRANCHES */}
       {/* ================================================================= */}
       {subTab === 'contact' && (
@@ -1553,7 +1780,7 @@ export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
                             title: 'Điểm Tiếp nhận hồ sơ mới',
                             address: '',
                             role: '',
-                            phone: '0236.3822.345',
+                            phone: '0236.3821.306',
                             time: 'Thứ Hai – Thứ Sáu (Sáng: 07h30 – 11h30 | Chiều: 13h00 – 17h00)',
                             isMain: false,
                           },
@@ -2392,7 +2619,7 @@ export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
                 />
               </div>
               <div className="space-y-1">
-                <label className="font-semibold text-slate-600 block">Tab Biểu mẫu & Pháp lý</label>
+                <label className="font-semibold text-slate-600 block">Tab Pháp lý & Hỏi đáp</label>
                 <input
                   type="text"
                   disabled={!canEdit}
@@ -2966,7 +3193,7 @@ export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-sm font-bold text-[#0b1e3d] flex items-center gap-2">
                 <Search className="w-4 h-4 text-[#0f2b5c]" />
-                <span>Nội dung Biểu mẫu Kiến nghị Hỏi đáp & Hộp tìm kiếm toàn trang</span>
+                <span>Nội dung Khung Kiến nghị Hỏi đáp & Hộp tìm kiếm toàn trang</span>
               </h3>
               {isAdmin && (
                 <button
@@ -3097,186 +3324,6 @@ export const AdminPortalConfigTab: React.FC<AdminPortalConfigTabProps> = ({
         </div>
       )}
 
-      {/* ================================================================= */}
-      {/* MODAL: ADD / EDIT ADMINISTRATIVE FORM */}
-      {/* ================================================================= */}
-      {editingFormModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs animate-fadeIn"
-          onClick={() => {
-            if (!isSavingForm && !isUploadingFormFile) setEditingFormModal(null);
-          }}
-        >
-          <div
-            className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[88vh]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="p-5 bg-[#0b1e3d] text-white flex items-center justify-between border-b-4 border-amber-400">
-              <h3 className="text-base font-bold">
-                {editingFormModal.isNew ? 'Thêm biểu mẫu hành chính mới' : 'Chỉnh sửa biểu mẫu hành chính'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setEditingFormModal(null)}
-                className="p-1.5 hover:bg-white/10 rounded-lg cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveFormModal} className="p-6 overflow-y-auto space-y-4 text-xs flex-1">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 block">Ký hiệu / Mã mẫu *</label>
-                  <input
-                    type="text"
-                    required
-                    value={editingFormModal.data.code}
-                    onChange={(e) =>
-                      setEditingFormModal({
-                        ...editingFormModal,
-                        data: { ...editingFormModal.data, code: e.target.value },
-                      })
-                    }
-                    placeholder="Mẫu số 01/TT108"
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 font-mono"
-                  />
-                </div>
-                <div className="space-y-1 sm:col-span-2">
-                  <label className="font-bold text-slate-700 block">Tên biểu mẫu *</label>
-                  <input
-                    type="text"
-                    required
-                    value={editingFormModal.data.name}
-                    onChange={(e) =>
-                      setEditingFormModal({
-                        ...editingFormModal,
-                        data: { ...editingFormModal.data, name: e.target.value },
-                      })
-                    }
-                    placeholder="Đơn đề nghị cấp, đổi, cấp lại GPLX..."
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 block">Định dạng hiển thị</label>
-                  <select
-                    value={editingFormModal.data.type}
-                    onChange={(e) =>
-                      setEditingFormModal({
-                        ...editingFormModal,
-                        data: {
-                          ...editingFormModal.data,
-                          type: e.target.value as 'PDF' | 'DOCX',
-                        },
-                      })
-                    }
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5"
-                  >
-                    <option value="PDF">PDF</option>
-                    <option value="DOCX">DOCX</option>
-                  </select>
-                </div>
-                <div className="space-y-1 sm:col-span-2">
-                  <label className="font-bold text-slate-700 block">Mô tả ngắn *</label>
-                  <input
-                    type="text"
-                    required
-                    value={editingFormModal.data.description}
-                    onChange={(e) =>
-                      setEditingFormModal({
-                        ...editingFormModal,
-                        data: { ...editingFormModal.data, description: e.target.value },
-                      })
-                    }
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5"
-                  />
-                </div>
-              </div>
-
-              <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-xl flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="font-bold text-[#0b1e3d]">Tệp PDF / DOCX gốc tải về (Tùy chọn)</div>
-                  <div className="text-[11px] text-slate-600 truncate">
-                    {editingFormModal.data.downloadName || 'Chưa tải tệp gốc — người dân sẽ tải bản text xem trước'}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {editingFormModal.data.attachmentFileId && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setEditingFormModal({
-                          ...editingFormModal,
-                          data: {
-                            ...editingFormModal.data,
-                            attachmentFileId: undefined,
-                            downloadName: undefined,
-                          },
-                        })
-                      }
-                      className="px-2.5 py-2 bg-red-50 text-red-700 rounded-lg font-semibold cursor-pointer"
-                    >
-                      Gỡ tệp
-                    </button>
-                  )}
-                  <label className="px-3 py-2 bg-[#0f2b5c] text-white rounded-lg font-semibold cursor-pointer">
-                    <span>{isUploadingFormFile ? 'Đang tải...' : 'Chọn tệp PDF/DOCX'}</span>
-                    <input
-                      type="file"
-                      accept=".pdf,.doc,.docx"
-                      disabled={isUploadingFormFile}
-                      onChange={handleUploadFormAttachment}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="font-bold text-slate-700 block">
-                  Nội dung mẫu xem trước (Hiển thị trong cửa sổ xem trước & in biểu mẫu)
-                </label>
-                <textarea
-                  rows={8}
-                  value={editingFormModal.data.samplePreviewText || ''}
-                  onChange={(e) =>
-                    setEditingFormModal({
-                      ...editingFormModal,
-                      data: { ...editingFormModal.data, samplePreviewText: e.target.value },
-                    })
-                  }
-                  placeholder="CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM..."
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 font-serif text-xs leading-relaxed"
-                />
-              </div>
-
-              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingFormModal(null)}
-                  className="px-4 py-2 border border-slate-300 rounded-xl cursor-pointer"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSavingForm || isUploadingFormFile}
-                  className="px-5 py-2 bg-[#0f2b5c] hover:bg-[#163b7d] text-white font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>{isSavingForm ? 'Đang lưu...' : 'Lưu biểu mẫu'}</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      <FormPreviewModal form={previewForm} onClose={() => setPreviewForm(null)} />
     </div>
   );
 };

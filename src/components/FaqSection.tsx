@@ -8,12 +8,15 @@ import {
   CheckCircle2, 
   ArrowRight,
   AlertTriangle,
-  MessageSquare
+  MessageSquare,
+  Share2,
 } from 'lucide-react';
 import { FAQItem, PageBannerCopy, PortalExtraPagesConfig } from '../types';
 import { DEFAULT_PORTAL_CONFIG } from '../data/portalConfigDefaults';
-import { submitCitizenInquiry } from '../services/api';
+import { submitCitizenInquiryToFirestore } from '../services/firestorePortal';
+import { copyShareLink } from '../utils/shareLink';
 import { useToast } from './ToastProvider';
+import { CSGT_IMAGES } from '../utils/csgtImages';
 
 interface FaqSectionProps {
   faqs: FAQItem[];
@@ -74,7 +77,7 @@ export const FaqSection: React.FC<FaqSectionProps> = ({
     setIsSubmitting(true);
     setSubmitError(null);
     try {
-      const res = await submitCitizenInquiry({
+      const res = await submitCitizenInquiryToFirestore({
         citizenName: citizenName.trim(),
         citizenPhone: citizenPhone.trim(),
         citizenEmail: citizenEmail.trim(),
@@ -99,18 +102,38 @@ export const FaqSection: React.FC<FaqSectionProps> = ({
   return (
     <div className="space-y-12 animate-fadeIn max-w-5xl mx-auto">
       {/* Banner */}
-      <div className="bg-gradient-to-r from-[#0b1e3d] via-[#0f2b5c] to-[#8b151b] text-white p-6 sm:p-8 rounded-2xl shadow-xs border-b-4 border-amber-400">
-        <div className="max-w-3xl space-y-2">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#991b1b] border border-amber-400/50 text-amber-300 rounded-full text-xs font-bold uppercase tracking-wider">
-            <HelpCircle className="w-3.5 h-3.5" />
-            <span>{bannerConfig.badge}</span>
+      <div className="relative overflow-hidden bg-[#0b1e3d] text-white p-6 sm:p-8 rounded-2xl shadow-xs border-b-4 border-amber-400">
+        <img
+          src={CSGT_IMAGES.adminDesk}
+          alt="Bộ phận Một cửa – Đội sát hạch cấp GPLX Phòng CSGT Đà Nẵng"
+          className="absolute inset-0 w-full h-full object-cover object-center opacity-30 pointer-events-none select-none"
+          referrerPolicy="no-referrer"
+        />
+        <div
+          className="absolute inset-0 bg-gradient-to-r from-[#0b1e3d]/92 via-[#0f2b5c]/85 to-[#8b151b]/80 pointer-events-none"
+          aria-hidden="true"
+        />
+        <div className="relative flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div className="max-w-3xl space-y-2">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#991b1b] border border-amber-400/50 text-amber-300 rounded-full text-xs font-bold uppercase tracking-wider">
+              <HelpCircle className="w-3.5 h-3.5" />
+              <span>{bannerConfig.badge}</span>
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+              {bannerConfig.title} <span className="text-amber-300">{bannerConfig.titleHighlight}</span>
+            </h1>
+            <p className="text-xs sm:text-sm text-blue-50 leading-relaxed font-normal">
+              {bannerConfig.description}
+            </p>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
-            {bannerConfig.title} <span className="text-amber-300">{bannerConfig.titleHighlight}</span>
-          </h1>
-          <p className="text-xs sm:text-sm text-blue-50 leading-relaxed font-normal">
-            {bannerConfig.description}
-          </p>
+          <button
+            type="button"
+            onClick={() => copyShareLink('/hoi-dap', 'mục Hỏi đáp thường gặp', showToast)}
+            className="self-start md:self-auto px-3.5 py-2 bg-white/10 hover:bg-white/20 text-amber-200 border border-amber-300/40 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            <span>Sao chép link hỏi đáp</span>
+          </button>
         </div>
       </div>
 

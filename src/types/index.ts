@@ -75,7 +75,7 @@ export interface Procedure {
   };
   result: string;
   legalBases: LegalBase[];
-  forms: ProcedureForm[];
+  forms?: ProcedureForm[];
   faqs: ProcedureFAQ[];
   onlineServiceUrl: string;
   isOfficial: boolean;
@@ -158,6 +158,7 @@ export interface AdminUser {
   id: string;
   name: string;
   rank: string;
+  email?: string;
   role: AdminRole;
   roleLabel: string;
   avatarText: string;
@@ -168,6 +169,7 @@ export interface PasscodeAccountRecord {
   id: string;
   name: string;
   rank: string;
+  email?: string;
   role: AdminRole;
   roleLabel: string;
   status: 'active' | 'revoked';
@@ -225,6 +227,13 @@ export interface PortalHeaderConfig {
   };
 }
 
+export interface BannerHeroSlide {
+  id: string;
+  url: string;
+  badge?: string;
+  caption?: string;
+}
+
 export interface PortalBannerConfig {
   badgeText: string;
   titlePrefix: string;
@@ -236,6 +245,7 @@ export interface PortalBannerConfig {
   heroPhotoUrl: string;
   heroPhotoBadge: string;
   heroPhotoCaption: string;
+  heroSlides?: BannerHeroSlide[];
   quickSearchTags: Array<{ label: string; query: string }>;
   highlightCards: Array<{ title: string; description: string; procedureSlug: string }>;
   vnetrafficCard: {
@@ -244,6 +254,21 @@ export interface PortalBannerConfig {
     url: string;
   };
   trustItems: Array<{ title: string; subtitle: string }>;
+}
+
+export interface MedicalFacilityItem {
+  name: string;
+  address: string;
+  phone?: string;
+  note?: string;
+}
+
+export interface GplxServicePointItem {
+  name: string;
+  address: string;
+  phone?: string;
+  hours?: string;
+  scope?: string;
 }
 
 export interface PortalHomeConfig {
@@ -261,6 +286,12 @@ export interface PortalHomeConfig {
   smartCtaBtnCalc: string;
   smartCtaBtnVneTraffic: string;
   smartCtaVneTrafficUrl: string;
+  medicalFacilitiesTitle?: string;
+  medicalFacilitiesSubtitle?: string;
+  medicalFacilities?: MedicalFacilityItem[];
+  gplxPointsTitle?: string;
+  gplxPointsSubtitle?: string;
+  gplxPoints?: GplxServicePointItem[];
   formsCardTitle: string;
   formsCardBadge: string;
   formsCardDesc: string;

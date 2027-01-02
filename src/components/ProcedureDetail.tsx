@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
+import { sanitizeSafeHref } from '../utils/safeUrl';
 import {
   ArrowLeft,
   Printer,
-  Download,
   ExternalLink,
   Scale,
   CheckCircle2,
@@ -12,7 +12,6 @@ import {
   CreditCard,
   Calendar,
   Building,
-  Eye,
   Share2,
   Users,
   ClipboardCheck,
@@ -20,14 +19,15 @@ import {
   AlertTriangle,
   Bookmark,
 } from 'lucide-react';
-import type { PortalConfig, Procedure, ProcedureForm } from '../types';
+import type { PortalConfig, Procedure } from '../types';
 import { DEFAULT_PORTAL_CONFIG } from '../data/portalConfigDefaults';
+import { copyShareLink } from '../utils/shareLink';
+import { useToast } from './ToastProvider';
 
 interface ProcedureDetailProps {
   procedure: Procedure;
   onBack: () => void;
   onOpenLegalDoc?: (docNumber: string) => void;
-  onPreviewForm: (form: ProcedureForm) => void;
   config?: PortalConfig;
 }
 
@@ -35,9 +35,9 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
   procedure,
   onBack,
   onOpenLegalDoc,
-  onPreviewForm,
   config = DEFAULT_PORTAL_CONFIG,
 }) => {
+  const { showToast } = useToast();
   const [copiedLink, setCopiedLink] = useState(false);
   const [activeTab, setActiveTab] = useState<'all' | 'dossier' | 'steps' | 'legal'>('all');
   const sec = config.proceduresSection;
@@ -46,8 +46,8 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
     window.print();
   };
 
-  const handleShare = () => {
-    navigator.clipboard.writeText(window.location.href);
+  const handleShare = async () => {
+    await copyShareLink(`/thu-tuc/${procedure.slug}`, procedure.title, showToast);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2000);
   };
@@ -92,9 +92,9 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
 
           {procedure.onlineServiceUrl && (
             <a
-              href={procedure.onlineServiceUrl}
+              href={sanitizeSafeHref(procedure.onlineServiceUrl)}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0f2b5c] hover:bg-[#991b1b] text-white text-xs font-semibold rounded-lg transition-colors shadow-xs whitespace-nowrap cursor-pointer"
             >
               <span>Thực hiện trực tuyến</span>
@@ -146,15 +146,21 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
           </p>
         </div>
 
-        {/* Clean 3-Column Quick Summary Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 border border-slate-200 rounded-xl bg-slate-50/70 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-xs">
+        {/* Clean Quick Summary Strip */}
+        <div
+          className={`grid grid-cols-1 border border-slate-200 rounded-xl bg-slate-50/70 divide-y sm:divide-y-0 divide-slate-200 text-xs ${
+            procedure.processingTime
+              ? 'sm:grid-cols-2 lg:grid-cols-4 sm:divide-x'
+              : 'sm:grid-cols-3 sm:divide-x'
+          }`}
+        >
           <div className="p-4 flex items-start gap-3">
             <CreditCard className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
               <span className="text-slate-500 uppercase tracking-wider text-[11px] font-semibold block">
                 Lệ phí quy định
               </span>
-              <strong className="text-sm text-[#0f2b5c] font-bold tabular-nums block">
+              <strong className="text-sm text-[#0f2b5c] font-bold tabular-nums leading-snug block">
                 {procedure.fee.amount}
               </strong>
             </div>
@@ -172,13 +178,31 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
             </div>
           </div>
 
-          <div className="p-4 flex items-start gap-3">
+          {procedure.processingTime && (
+            <div className="p-4 flex items-start gap-3 sm:border-t lg:border-t-0 border-slate-200">
+              <Clock className="w-5 h-5 text-blue-700 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <span className="text-slate-500 uppercase tracking-wider text-[11px] font-semibold block">
+                  Thời gian giải quyết
+                </span>
+                <strong className="text-xs sm:text-sm text-slate-900 font-semibold leading-snug block">
+                  {procedure.processingTime}
+                </strong>
+              </div>
+            </div>
+          )}
+
+          <div
+            className={`p-4 flex items-start gap-3 ${
+              procedure.processingTime ? 'sm:border-t lg:border-t-0 border-slate-200' : ''
+            }`}
+          >
             <ClipboardCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
               <span className="text-slate-500 uppercase tracking-wider text-[11px] font-semibold block">
                 Kết quả nhận được
               </span>
-              <strong className="text-xs sm:text-sm text-slate-900 font-semibold line-clamp-2 block">
+              <strong className="text-xs sm:text-sm text-slate-900 font-semibold leading-snug block">
                 {procedure.result}
               </strong>
             </div>
@@ -251,7 +275,7 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
                 {procedure.conditions.map((item, idx) => (
                   <li key={idx} className="flex items-start gap-2.5">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>{item}</span>
+                    <span className="whitespace-pre-line">{item}</span>
                   </li>
                 ))}
               </ul>
@@ -302,7 +326,12 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
                       </td>
                       <td className="py-3.5 px-4 text-center whitespace-nowrap">
                         {item.isOriginal ? (
-                          <span className="text-emerald-700 font-bold">✓ (01 bản)</span>
+                          <span className="text-emerald-700 font-bold">
+                            {(() => {
+                              const photoMatch = item.name.match(/^\s*(\d+\s*ảnh)\b/i);
+                              return photoMatch ? `✓ (${photoMatch[1]})` : '✓ (01 bản)';
+                            })()}
+                          </span>
                         ) : (
                           <span className="text-slate-300">—</span>
                         )}
@@ -315,7 +344,7 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
                         )}
                       </td>
                       <td className="py-3.5 px-4 text-slate-600 leading-relaxed">
-                        {item.note || 'Theo mẫu quy định'}
+                        {item.note || 'Khai báo điện tử / Xuất trình đối chiếu'}
                       </td>
                     </tr>
                   ))}
@@ -323,83 +352,17 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
               </table>
             </div>
           </section>
-
-          {/* 04. Biểu mẫu hành chính tải về */}
-          {procedure.forms.length > 0 && (
-            <section className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-7 h-7 rounded-lg bg-[#0f2b5c] text-amber-300 text-xs font-bold flex items-center justify-center shrink-0 tabular-nums">
-                    04
-                  </span>
-                  <div>
-                    <h2 className="text-lg font-bold text-[#0b1e3d]">Biểu mẫu hành chính tải về</h2>
-                    <p className="text-xs text-slate-500">
-                      Mẫu đơn chuẩn ban hành kèm Thông tư của Bộ Công an.
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {procedure.forms.map((form) => (
-                  <div
-                    key={form.id}
-                    className="p-4 sm:p-5 bg-slate-50/70 rounded-xl border border-slate-200 hover:border-[#0f2b5c]/50 transition-colors flex flex-col justify-between space-y-4"
-                  >
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-mono font-semibold text-[#0f2b5c]">
-                          {form.code}
-                        </span>
-                        <span className="font-semibold uppercase text-slate-500">
-                          Định dạng {form.type}
-                        </span>
-                      </div>
-                      <h3 className="text-sm font-bold text-slate-900 leading-snug">
-                        {form.name}
-                      </h3>
-                      <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
-                        {form.description}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2 pt-3 border-t border-slate-200/70">
-                      <button
-                        type="button"
-                        onClick={() => onPreviewForm(form)}
-                        className="flex-1 py-2 px-3 bg-white hover:bg-slate-100 text-slate-800 text-xs font-medium rounded-lg border border-slate-200 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5 text-slate-600" />
-                        <span>Xem trước mẫu</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onPreviewForm(form)}
-                        className="py-2 px-3.5 bg-[#0f2b5c] hover:bg-[#991b1b] text-white text-xs font-semibold rounded-lg transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer shadow-xs"
-                        title="Tải biểu mẫu"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Tải về</span>
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
         </div>
       )}
 
       {/* PILLAR 2: CÁCH NỘP, ĐỊA ĐIỂM & QUY TRÌNH TỪNG BƯỚC */}
       {showStepsPillar && (
         <div className="space-y-8">
-          {/* 05. Cách thức nộp & Địa điểm tiếp nhận */}
+          {/* 04. Cách thức nộp & Địa điểm tiếp nhận */}
           <section className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 space-y-6">
             <div className="flex items-center gap-2.5 border-b border-slate-100 pb-4">
               <span className="w-7 h-7 rounded-lg bg-[#0f2b5c] text-amber-300 text-xs font-bold flex items-center justify-center shrink-0 tabular-nums">
-                05
+                04
               </span>
               <div>
                 <h2 className="text-lg font-bold text-[#0b1e3d]">
@@ -476,11 +439,11 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
             </div>
           </section>
 
-          {/* 06. Trình tự thực hiện từng bước */}
+          {/* 05. Trình tự thực hiện từng bước */}
           <section className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 space-y-6">
             <div className="border-b border-slate-100 pb-4 flex items-center gap-2.5">
               <span className="w-7 h-7 rounded-lg bg-[#0f2b5c] text-amber-300 text-xs font-bold flex items-center justify-center shrink-0 tabular-nums">
-                06
+                05
               </span>
               <div>
                 <h2 className="text-lg font-bold text-[#0b1e3d]">
@@ -509,13 +472,30 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
                       </span>
                     </div>
 
-                    <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed">
+                    <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed whitespace-pre-line">
                       {st.description}
                     </p>
                   </div>
                 </div>
               ))}
             </div>
+
+            {procedure.extraSections
+              ?.filter((extra) => extra.id === 'roadmap-2027')
+              .map((extra) => (
+                <div
+                  key={extra.id}
+                  className="mt-6 bg-amber-50/70 rounded-xl border border-amber-200 p-5 space-y-2.5"
+                >
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                    <h3 className="text-sm font-bold text-amber-950">{extra.title}</h3>
+                  </div>
+                  <div className="text-xs sm:text-[13px] text-amber-950 leading-relaxed whitespace-pre-line">
+                    {extra.content}
+                  </div>
+                </div>
+              ))}
           </section>
         </div>
       )}
@@ -523,12 +503,12 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
       {/* PILLAR 3: LỆ PHÍ, KẾT QUẢ, PHÁP LÝ & HỎI ĐÁP */}
       {showLegalPillar && (
         <div className="space-y-8">
-          {/* 07. Lệ phí quy định & Kết quả thực hiện (Clean 2-Column Split) */}
+          {/* 06. Lệ phí quy định & Kết quả thực hiện (Clean 2-Column Split) */}
           <section className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
               <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
                 <span className="w-7 h-7 rounded-lg bg-[#0f2b5c] text-amber-300 text-xs font-bold flex items-center justify-center shrink-0 tabular-nums">
-                  07
+                  06
                 </span>
                 <h2 className="text-base font-bold text-[#0b1e3d]">Lệ phí quy định</h2>
               </div>
@@ -565,12 +545,12 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
             </div>
           </section>
 
-          {/* 08. Căn cứ pháp lý áp dụng */}
+          {/* 07. Căn cứ pháp lý áp dụng */}
           <section className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 space-y-5">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div className="flex items-center gap-2.5">
                 <span className="w-7 h-7 rounded-lg bg-[#0f2b5c] text-amber-300 text-xs font-bold flex items-center justify-center shrink-0 tabular-nums">
-                  08
+                  07
                 </span>
                 <h2 className="text-lg font-bold text-[#0b1e3d]">Căn cứ pháp lý áp dụng</h2>
               </div>
@@ -615,12 +595,12 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
             </div>
           </section>
 
-          {/* 09. Câu hỏi thường gặp */}
+          {/* 08. Câu hỏi thường gặp */}
           {procedure.faqs.length > 0 && (
             <section className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 space-y-5">
               <div className="border-b border-slate-100 pb-4 flex items-center gap-2.5">
                 <span className="w-7 h-7 rounded-lg bg-[#0f2b5c] text-amber-300 text-xs font-bold flex items-center justify-center shrink-0 tabular-nums">
-                  09
+                  08
                 </span>
                 <div>
                   <h2 className="text-lg font-bold text-[#0b1e3d]">
@@ -672,24 +652,27 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
             </section>
           )}
 
-          {procedure.extraSections && procedure.extraSections.length > 0 && (
+          {procedure.extraSections &&
+            procedure.extraSections.filter((extra) => extra.id !== 'roadmap-2027').length > 0 && (
             <div className="space-y-6">
-              {procedure.extraSections.map((extra) => (
-                <section
-                  key={extra.id}
-                  className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 space-y-3"
-                >
-                  <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
-                    <Bookmark className="w-4 h-4 text-[#0f2b5c] shrink-0" />
-                    <h2 className="text-base sm:text-lg font-bold text-[#0b1e3d]">
-                      {extra.title}
-                    </h2>
-                  </div>
-                  <div className="text-xs sm:text-[13px] text-slate-700 leading-relaxed whitespace-pre-line">
-                    {extra.content}
-                  </div>
-                </section>
-              ))}
+              {procedure.extraSections
+                .filter((extra) => extra.id !== 'roadmap-2027')
+                .map((extra) => (
+                  <section
+                    key={extra.id}
+                    className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 space-y-3"
+                  >
+                    <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
+                      <Bookmark className="w-4 h-4 text-[#0f2b5c] shrink-0" />
+                      <h2 className="text-base sm:text-lg font-bold text-[#0b1e3d]">
+                        {extra.title}
+                      </h2>
+                    </div>
+                    <div className="text-xs sm:text-[13px] text-slate-700 leading-relaxed whitespace-pre-line">
+                      {extra.content}
+                    </div>
+                  </section>
+                ))}
             </div>
           )}
         </div>
@@ -717,9 +700,9 @@ export const ProcedureDetail: React.FC<ProcedureDetailProps> = ({
 
           {procedure.onlineServiceUrl && (
             <a
-              href={procedure.onlineServiceUrl}
+              href={sanitizeSafeHref(procedure.onlineServiceUrl)}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg text-xs font-bold transition-colors shadow-md flex items-center gap-2 whitespace-nowrap cursor-pointer"
             >
               <span>Nộp hồ sơ trực tuyến ngay</span>

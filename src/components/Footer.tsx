@@ -3,15 +3,19 @@ import { Shield, Phone, Mail, MapPin, Clock, ExternalLink } from 'lucide-react';
 
 import type { PortalConfig } from '../types';
 import { DEFAULT_PORTAL_CONFIG } from '../data/portalConfigDefaults';
+import { resolveCsgtImageUrl } from '../utils/csgtImages';
+import { sanitizeSafeHref } from '../utils/safeUrl';
 
 interface FooterProps {
   onSelectTab: (tab: string) => void;
+  onOpenOverdueCalculator?: () => void;
   onOpenAdmin: () => void;
   config?: PortalConfig;
 }
 
 export const Footer: React.FC<FooterProps> = ({
   onSelectTab,
+  onOpenOverdueCalculator,
   onOpenAdmin,
   config = DEFAULT_PORTAL_CONFIG,
 }) => {
@@ -22,7 +26,7 @@ export const Footer: React.FC<FooterProps> = ({
     <footer className="relative bg-[#0b1e3d] text-slate-200 border-t-4 border-[#991b1b] text-sm no-print overflow-hidden">
       {/* Da Nang Dragon Bridge Background Layer */}
       <img
-        src={f.backgroundImageUrl}
+        src={resolveCsgtImageUrl(f.backgroundImageUrl, 'danangCivic')}
         alt="Cầu Rồng thành phố Đà Nẵng"
         className="absolute inset-0 w-full h-full object-cover object-center opacity-25 pointer-events-none select-none"
         referrerPolicy="no-referrer"
@@ -124,9 +128,9 @@ export const Footer: React.FC<FooterProps> = ({
               {f.externalLinks.map((lnk, idx) => (
                 <li key={idx}>
                   <a 
-                    href={lnk.url} 
+                    href={sanitizeSafeHref(lnk.url)} 
                     target="_blank" 
-                    rel="noreferrer" 
+                    rel="noopener noreferrer" 
                     className={`flex items-center justify-between py-1 transition-colors ${
                       lnk.isHighlighted
                         ? 'text-amber-300 hover:text-amber-200 font-semibold'
@@ -140,7 +144,7 @@ export const Footer: React.FC<FooterProps> = ({
               ))}
               <li>
                 <button 
-                  onClick={() => onSelectTab('wizard')}
+                  onClick={() => (onOpenOverdueCalculator ? onOpenOverdueCalculator() : onSelectTab('wizard'))}
                   className="text-left w-full py-1 text-slate-300 hover:text-amber-400 transition-colors cursor-pointer"
                 >
                   Công cụ tính thời gian GPLX quá hạn

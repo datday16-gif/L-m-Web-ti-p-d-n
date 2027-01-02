@@ -4,7 +4,6 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
-  BookOpen,
   ClipboardList,
   Eye,
   EyeOff,
@@ -12,12 +11,11 @@ import {
   HelpCircle,
   Layers,
   MapPin,
-  Paperclip,
   Plus,
   Save,
   Scale,
+  Share2,
   Trash2,
-  Upload,
 } from 'lucide-react';
 import type {
   DossierItem,
@@ -25,10 +23,9 @@ import type {
   Procedure,
   ProcedureCategory,
   ProcedureFAQ,
-  ProcedureForm,
   ProcedureStep,
 } from '../types';
-import { uploadAdminFiles } from '../services/api';
+import { copyShareLink } from '../utils/shareLink';
 import { useToast } from './ToastProvider';
 
 interface AdminProcedureEditorModalProps {
@@ -69,39 +66,6 @@ export const AdminProcedureEditorModal: React.FC<AdminProcedureEditorModalProps>
 }) => {
   const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState<EditorTab>('general');
-  const [uploadingFormIdx, setUploadingFormIdx] = useState<number | null>(null);
-
-  const handleUploadProcedureFormFile = async (
-    idx: number,
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-    setUploadingFormIdx(idx);
-    try {
-      const uploaded = await uploadAdminFiles([files[0]]);
-      if (uploaded[0]) {
-        const lower = uploaded[0].originalName.toLowerCase();
-        const type: 'PDF' | 'DOCX' =
-          lower.endsWith('.docx') || lower.endsWith('.doc') ? 'DOCX' : 'PDF';
-        const next = [...procedure.forms];
-        next[idx] = {
-          ...next[idx],
-          attachmentFileId: uploaded[0].id,
-          downloadName: uploaded[0].originalName,
-          type,
-        };
-        onChange({ ...procedure, forms: next });
-        showToast('success', 'Đã đính kèm tệp biểu mẫu', uploaded[0].originalName);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Không thể tải tệp biểu mẫu lên máy chủ.';
-      showToast('error', 'Tải tệp thất bại', msg);
-    } finally {
-      setUploadingFormIdx(null);
-      e.target.value = '';
-    }
-  };
 
   const updateStringListItem = (
     field: 'targetAudience' | 'conditions' | 'receptionPlace' | 'importantNotes',
@@ -155,7 +119,7 @@ export const AdminProcedureEditorModal: React.FC<AdminProcedureEditorModalProps>
     { id: 'general', label: '1. Thông tin chung & Lệ phí', icon: FileText },
     { id: 'dossier', label: '2. Đối tượng, Điều kiện & Hồ sơ', icon: ClipboardList },
     { id: 'steps', label: '3. Cách nộp, Địa điểm & Quy trình', icon: MapPin },
-    { id: 'extras', label: '4. Biểu mẫu, Pháp lý & Hỏi đáp', icon: Scale },
+    { id: 'extras', label: '4. Pháp lý & Hỏi đáp', icon: Scale },
     { id: 'notes', label: '5. Lưu ý & Mục bổ sung', icon: Layers },
   ];
 
@@ -200,7 +164,7 @@ export const AdminProcedureEditorModal: React.FC<AdminProcedureEditorModalProps>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0 w-full lg:w-auto">
           {!isAdding && allProcedures.length > 1 && onSwitchProcedure && (
             <select
               value={procedure.id}
@@ -209,7 +173,7 @@ export const AdminProcedureEditorModal: React.FC<AdminProcedureEditorModalProps>
                 if (target) onSwitchProcedure(target);
               }}
               aria-label="Chuyển nhanh sang trang thủ tục khác"
-              className="bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 max-w-[260px]"
+              className="bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 w-full sm:w-auto sm:max-w-[260px]"
             >
               {allProcedures.map((p, idx) => (
                 <option key={p.id} value={p.id}>
@@ -217,6 +181,20 @@ export const AdminProcedureEditorModal: React.FC<AdminProcedureEditorModalProps>
                 </option>
               ))}
             </select>
+          )}
+
+          {!isAdding && procedure.slug && (
+            <button
+              type="button"
+              onClick={() =>
+                copyShareLink(`/thu-tuc/${procedure.slug}`, procedure.title, showToast)
+              }
+              className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-[#0f2b5c] border border-blue-200 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              title="Sao chép liên kết công khai của thủ tục này để gửi tuyên truyền"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Sao chép link công khai</span>
+            </button>
           )}
 
           {!isAdding && onToggleVisibility && canEdit && (
@@ -244,7 +222,7 @@ export const AdminProcedureEditorModal: React.FC<AdminProcedureEditorModalProps>
       {/* Main Dedicated Page Card */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex flex-col">
         {/* Scientific 5-Tab Bar */}
-        <div className="bg-slate-50 px-5 py-3 border-b border-slate-200 flex flex-wrap gap-2 text-xs">
+        <div className="bg-slate-50 px-3 sm:px-5 py-3 border-b border-slate-200 flex items-center gap-2 text-xs overflow-x-auto sm:flex-wrap">
           {tabs.map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.id;
@@ -253,7 +231,7 @@ export const AdminProcedureEditorModal: React.FC<AdminProcedureEditorModalProps>
                 key={t.id}
                 type="button"
                 onClick={() => setActiveTab(t.id)}
-                className={`px-3.5 py-2 rounded-xl font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                className={`px-3 sm:px-3.5 py-2 rounded-xl font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-[#0f2b5c] text-white shadow-xs'
                     : 'bg-white text-slate-700 border border-slate-200 hover:bg-blue-50'
@@ -268,7 +246,7 @@ export const AdminProcedureEditorModal: React.FC<AdminProcedureEditorModalProps>
 
         {/* Form Body */}
         <form onSubmit={onSubmit} className="flex flex-col">
-          <div className="p-6 space-y-5 text-xs">
+          <div className="p-4 sm:p-6 space-y-5 text-xs">
             {/* ============================================================= */}
             {/* TAB 1: GENERAL & FEE */}
             {/* ============================================================= */}
@@ -826,162 +804,12 @@ export const AdminProcedureEditorModal: React.FC<AdminProcedureEditorModalProps>
             )}
 
             {/* ============================================================= */}
-            {/* TAB 4: FORMS, LEGAL BASES & FAQS */}
+            {/* TAB 4: LEGAL BASES & FAQS (NO FORMS PER CIRCULAR 108) */}
             {/* ============================================================= */}
             {activeTab === 'extras' && (
               <div className="space-y-6">
-                {/* Procedure Forms */}
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h4 className="font-bold text-sm text-[#0b1e3d] flex items-center gap-1.5">
-                      <BookOpen className="w-4 h-4 text-[#0f2b5c]" />
-                      <span>Biểu mẫu đi kèm thủ tục ({procedure.forms.length})</span>
-                    </h4>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const newF: ProcedureForm = {
-                          id: `pf-${Date.now()}`,
-                          code: 'Mẫu số 01',
-                          name: '',
-                          description: '',
-                          type: 'PDF',
-                          samplePreviewText: '',
-                        };
-                        onChange({ ...procedure, forms: [...procedure.forms, newF] });
-                      }}
-                      className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-[#0f2b5c] font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Thêm biểu mẫu</span>
-                    </button>
-                  </div>
-
-                  <div className="space-y-2.5">
-                    {procedure.forms.map((f, idx) => (
-                      <div key={f.id || idx} className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                          <input
-                            type="text"
-                            value={f.code}
-                            onChange={(e) => {
-                              const next = [...procedure.forms];
-                              next[idx] = { ...next[idx], code: e.target.value };
-                              onChange({ ...procedure, forms: next });
-                            }}
-                            placeholder="Mã mẫu..."
-                            className="bg-white border border-slate-300 rounded-lg p-2 font-mono font-bold"
-                          />
-                          <input
-                            type="text"
-                            value={f.name}
-                            onChange={(e) => {
-                              const next = [...procedure.forms];
-                              next[idx] = { ...next[idx], name: e.target.value };
-                              onChange({ ...procedure, forms: next });
-                            }}
-                            placeholder="Tên biểu mẫu..."
-                            className="sm:col-span-2 bg-white border border-slate-300 rounded-lg p-2 font-semibold"
-                          />
-                          <div className="flex gap-2">
-                            <select
-                              value={f.type}
-                              onChange={(e) => {
-                                const next = [...procedure.forms];
-                                next[idx] = {
-                                  ...next[idx],
-                                  type: e.target.value as 'PDF' | 'DOCX',
-                                };
-                                onChange({ ...procedure, forms: next });
-                              }}
-                              className="flex-1 bg-white border border-slate-300 rounded-lg p-2"
-                            >
-                              <option value="PDF">PDF</option>
-                              <option value="DOCX">DOCX</option>
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onChange({
-                                  ...procedure,
-                                  forms: procedure.forms.filter((_, i) => i !== idx),
-                                })
-                              }
-                              className="p-2 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </div>
-                        <input
-                          type="text"
-                          value={f.description}
-                          onChange={(e) => {
-                            const next = [...procedure.forms];
-                            next[idx] = { ...next[idx], description: e.target.value };
-                            onChange({ ...procedure, forms: next });
-                          }}
-                          placeholder="Mô tả biểu mẫu..."
-                          className="w-full bg-white border border-slate-300 rounded-lg p-2"
-                        />
-                        <textarea
-                          rows={2}
-                          value={f.samplePreviewText || ''}
-                          onChange={(e) => {
-                            const next = [...procedure.forms];
-                            next[idx] = { ...next[idx], samplePreviewText: e.target.value };
-                            onChange({ ...procedure, forms: next });
-                          }}
-                          placeholder="Nội dung mẫu xem trước (tùy chọn)..."
-                          className="w-full bg-white border border-slate-300 rounded-lg p-2 font-serif"
-                        />
-                        <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-blue-50/70 border border-blue-200 rounded-lg">
-                          <div className="flex items-center gap-2 text-[11px] text-slate-700 min-w-0">
-                            <Paperclip className="w-3.5 h-3.5 text-[#0f2b5c] shrink-0" />
-                            <span className="truncate font-medium">
-                              {f.downloadName || 'Chưa đính kèm tệp PDF/DOCX gốc (hiện dùng văn bản xem trước)'}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            {f.attachmentFileId && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const next = [...procedure.forms];
-                                  next[idx] = {
-                                    ...next[idx],
-                                    attachmentFileId: undefined,
-                                    downloadName: undefined,
-                                  };
-                                  onChange({ ...procedure, forms: next });
-                                }}
-                                className="px-2 py-1 bg-red-50 text-red-700 border border-red-200 rounded text-[11px] font-semibold cursor-pointer"
-                              >
-                                Gỡ tệp
-                              </button>
-                            )}
-                            <label className="px-2.5 py-1 bg-[#0f2b5c] hover:bg-[#163b7d] text-white rounded text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer">
-                              <Upload className="w-3 h-3" />
-                              <span>
-                                {uploadingFormIdx === idx ? 'Đang tải...' : 'Đính kèm PDF/DOCX'}
-                              </span>
-                              <input
-                                type="file"
-                                accept=".pdf,.doc,.docx"
-                                disabled={uploadingFormIdx === idx}
-                                onChange={(e) => handleUploadProcedureFormFile(idx, e)}
-                                className="hidden"
-                              />
-                            </label>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
                 {/* Legal Bases */}
-                <div className="pt-4 border-t border-slate-200 space-y-3">
+                <div className="space-y-3">
                   <div className="flex items-center justify-between">
                     <h4 className="font-bold text-sm text-[#0b1e3d] flex items-center gap-1.5">
                       <Scale className="w-4 h-4 text-[#991b1b]" />

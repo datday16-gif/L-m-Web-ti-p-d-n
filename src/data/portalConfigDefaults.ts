@@ -6,7 +6,7 @@ export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
     unitName: 'PHÒNG CẢNH SÁT GIAO THÔNG',
     brandTitle: 'PHÒNG CẢNH SÁT GIAO THÔNG',
     brandSubtitle: 'THỦ TỤC GIẤY PHÉP LÁI XE',
-    hotline: '0236.3822.345',
+    hotline: '0236.3821.306',
     logoUrl: '/assets/aistudio/Phu_hieu_canh_sat_giao_thong_b6c8b7fd.png',
     navLabels: {
       home: 'Trang chủ',
@@ -28,8 +28,34 @@ export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
     wizardCtaText: 'Bạn chưa biết mình thuộc trường hợp nào? Thử Công cụ tra cứu theo tình huống',
     backgroundImageUrl: '/src/assets/images/danang_civic_traffic_1794322105604.jpg',
     heroPhotoUrl: '/src/assets/images/hero_danang_admin_desk_1794322106378.jpg',
-    heroPhotoBadge: 'Phục vụ nhân dân tận tình, chu đáo',
-    heroPhotoCaption: 'Trung tâm Hành chính & Bộ phận Một cửa CSGT Công an TP Đà Nẵng',
+    heroPhotoBadge: 'Đội sát hạch cấp GPLX – Phòng CSGT Đà Nẵng',
+    heroPhotoCaption: 'Bộ phận Một cửa tiếp nhận và giải quyết thủ tục cấp đổi GPLX phục vụ nhân dân',
+    heroSlides: [
+      {
+        id: 'slide-default-1',
+        url: '/src/assets/images/hero_danang_admin_desk_1794322106378.jpg',
+        badge: 'Đội sát hạch cấp GPLX – Phòng CSGT Đà Nẵng',
+        caption: 'Bộ phận Một cửa tiếp nhận và giải quyết thủ tục cấp đổi GPLX phục vụ nhân dân',
+      },
+      {
+        id: 'slide-default-2',
+        url: '/src/assets/images/csgt_danang_driving_yard_1798865265711.jpg',
+        badge: 'Sân sát hạch thực hành lái xe Đà Nẵng',
+        caption: 'Đội sát hạch cấp GPLX giám sát kỳ thi thực hành công khai, minh bạch, đúng quy định',
+      },
+      {
+        id: 'slide-default-3',
+        url: '/src/assets/images/csgt_danang_theory_room_1798865267627.jpg',
+        badge: 'Phòng sát hạch lý thuyết trên máy tính',
+        caption: 'Kiểm tra lý thuyết và phục hồi điểm GPLX theo Luật Trật tự, ATGT đường bộ 2024',
+      },
+      {
+        id: 'slide-default-4',
+        url: '/src/assets/images/csgt_danang_card_handover_1798865267114.jpg',
+        badge: 'Trả kết quả GPLX vật liệu PET',
+        caption: 'Cán bộ Phòng CSGT Đà Nẵng trao trả Giấy phép lái xe đúng hẹn, tận tình phục vụ công dân',
+      },
+    ],
     quickSearchTags: [
       { label: 'Đổi GPLX hết hạn', query: 'đổi gplx' },
       { label: 'Mất bằng lái xe', query: 'mất giấy phép lái xe' },
@@ -59,7 +85,7 @@ export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
       { title: '100% Căn cứ Pháp luật', subtitle: 'Luật 2024 & Thông tư BCA' },
       { title: 'Dịch vụ công trực tuyến', subtitle: 'Hồ sơ toàn trình qua VNeID' },
       { title: '02 Cơ sở tiếp nhận', subtitle: 'Thuận tiện cho công dân Đà Nẵng' },
-      { title: 'Hỗ trợ hotline 24/7', subtitle: '0236.3822.345' },
+      { title: 'Hỗ trợ hotline 24/7', subtitle: '0236.3821.306' },
     ],
   },
   home: {
@@ -79,10 +105,201 @@ export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
     smartCtaBtnCalc: 'Tính thời gian GPLX quá hạn',
     smartCtaBtnVneTraffic: 'Kiểm tra thông tin vi phạm & điểm GPLX',
     smartCtaVneTrafficUrl: 'https://congdan.vnetraffic.gov.vn/auth',
-    formsCardTitle: 'BIỂU MẪU HÀNH CHÍNH TẢI VỀ',
-    formsCardBadge: 'Mẫu chuẩn Bộ Công an',
+    medicalFacilitiesTitle: 'Các cơ sở khám chữa bệnh trên địa bàn thành phố Đà Nẵng',
+    medicalFacilitiesSubtitle:
+      'Cơ sở y tế đủ điều kiện khám sức khỏe lái xe và liên thông dữ liệu Giấy khám sức khỏe điện tử lên Cổng DVC Bộ Công an / VNeID:',
+    medicalFacilities: [
+      {
+        name: 'Bệnh viện Đà Nẵng',
+        address: 'Số 124 Hải Phòng, phường Hải Châu, TP Đà Nẵng',
+        phone: '0236.3821.118',
+        note: 'Liên thông GKSK điện tử tất cả các hạng GPLX',
+      },
+      {
+        name: 'Bệnh viện C Đà Nẵng',
+        address: 'Số 122 Hải Phòng, phường Hải Châu, TP Đà Nẵng',
+        phone: '0236.3821.480',
+        note: 'Khám sức khỏe lái xe liên thông Cổng DVC',
+      },
+      {
+        name: 'Bệnh viện 199 – Bộ Công an',
+        address: 'Số 216 Nguyễn Công Trứ, phường An Hải, TP Đà Nẵng',
+        phone: '1900.986.868',
+        note: 'Liên thông dữ liệu GKSK điện tử VNeID',
+      },
+      {
+        name: 'Bệnh viện Giao thông vận tải Đà Nẵng',
+        address: 'Số 68 Hoàng Văn Thái, phường Hòa Khánh, TP Đà Nẵng',
+        phone: '0236.3741.480',
+        note: 'Khám sức khỏe lái xe ô tô, mô tô các hạng',
+      },
+      {
+        name: 'Bệnh viện Đa khoa Tâm Trí Đà Nẵng',
+        address: 'Số 64 Cách Mạng Tháng 8, phường Cẩm Lệ, TP Đà Nẵng',
+        phone: '0236.3679.555',
+        note: 'Liên thông mã GKSK điện tử toàn quốc',
+      },
+      {
+        name: 'Bệnh viện Hoàn Mỹ Đà Nẵng',
+        address: 'Số 291 Nguyễn Văn Linh, phường Thanh Khê, TP Đà Nẵng',
+        phone: '0236.3650.676',
+        note: 'Khám sức khỏe lái xe liên thông trực tuyến',
+      },
+      {
+        name: 'Hệ thống Trung tâm Y tế khu vực trên địa bàn TP Đà Nẵng',
+        address: 'TTYT Hải Châu, Thanh Khê, Sơn Trà, Liên Chiểu, Cẩm Lệ, Ngũ Hành Sơn, Hòa Vang',
+        phone: '0236.3821.306',
+        note: 'Kiểm tra mã GKSK điện tử tại quầy tiếp nhận trước khi nộp DVC',
+      },
+      {
+        name: 'Bệnh viện Đa khoa khu vực & cơ sở y tế phía Nam TP Đà Nẵng',
+        address: 'Khu vực phường Bàn Thạch, Tam Kỳ và các đơn vị y tế liên thông Sở Y tế',
+        phone: '0236.3821.306',
+        note: 'Phục vụ công dân đổi, cấp lại GPLX khu vực phía Nam thành phố',
+      },
+    ],
+    gplxPointsTitle: 'Các điểm cấp đổi, cấp lại GPLX trên địa bàn thành phố Đà Nẵng',
+    gplxPointsSubtitle:
+      'Duy trì 02 điểm tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX của PC08, 14 điểm tại Công an cấp xã và bổ sung thêm 03 điểm tại 03 Công an cấp xã kể từ tháng 01/2026 (tổng 19 điểm tiếp nhận trực tiếp).',
+    gplxPoints: [
+      {
+        name: 'PC08 – cơ sở 1',
+        address: 'Số 18 Võ An Ninh, phường Hòa Xuân, thành phố Đà Nẵng',
+        phone: '0236.3821.306',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì của Phòng CSGT (PC08): tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX, IDP & phục hồi điểm GPLX',
+      },
+      {
+        name: 'PC08 – cơ sở 2',
+        address: 'Số 41 Trần Quý Cáp, phường Bàn Thạch, thành phố Đà Nẵng',
+        phone: '0236.3821.306',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì của Phòng CSGT (PC08): tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an xã Hòa Vang',
+        address: 'Khu Trung tâm hành chính Hòa Vang, xã Hòa Vang, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì tại Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an phường Cẩm Lệ',
+        address: 'Số 298 Cách Mạng Tháng Tám, phường Cẩm Lệ, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì tại Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an phường Thanh Khê',
+        address: 'Số 495 Trần Cao Vân, phường Thanh Khê, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì tại Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an phường Hòa Khánh',
+        address: 'Số 402 Tôn Đức Thắng, phường Hòa Khánh, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì tại Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an phường Hải Châu',
+        address: 'Số 03 Yên Bái, phường Hải Châu, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì tại Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an phường An Hải',
+        address: 'Số 01 Lý Nam Đế, phường An Hải, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì tại Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an phường Ngũ Hành Sơn',
+        address: '492 Lê Văn Hiến, phường Ngũ Hành Sơn, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì tại Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an xã Đông Giang',
+        address: 'Số 229 đường Hồ Chí Minh, thôn Ngã Ba, xã Đông Giang, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì tại Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an xã Thăng Bình',
+        address: 'Số 70 đường Nguyễn Thuật, xã Thăng Bình, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì tại Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an phường Điện Bàn',
+        address: 'Số 15 đường Hoàng Diệu, phường Điện Bàn, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì tại Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an xã Tiên Phước',
+        address: 'Số 79 đường Huỳnh Thúc Kháng, xã Tiên Phước, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì tại Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an xã Duy Xuyên',
+        address: 'Số 747 đường Hùng Vương, xã Duy Xuyên, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì tại Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an xã Thạnh Mỹ',
+        address: 'Tổ 9, tổ dân phố Dung, xã Thạnh Mỹ, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì tại Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an xã Núi Thành',
+        address: 'Khu phố 3, xã Núi Thành, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Điểm duy trì tại Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an phường Hòa Cường',
+        address: 'Số 74 Giang Văn Minh, phường Hòa Cường, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Bổ sung mới kể từ tháng 01/2026 – Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an phường Hải Vân',
+        address: 'Lô A1.4 đường Nguyễn Tất Thành, phường Hải Vân, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Bổ sung mới kể từ tháng 01/2026 – Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+      {
+        name: 'Công an phường Bàn Thạch',
+        address: 'Số 119 đường Trưng Nữ Vương, phường Bàn Thạch, thành phố Đà Nẵng',
+        phone: '',
+        hours: 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+        scope: 'Bổ sung mới kể từ tháng 01/2026 – Công an cấp xã: tiếp nhận hồ sơ cấp, đổi, cấp lại GPLX',
+      },
+    ],
+    formsCardTitle: 'TÀI LIỆU HƯỚNG DẪN ĐÍNH KÈM',
+    formsCardBadge: 'Thông tư 108/2026/TT-BCA',
     formsCardDesc:
-      'Tải về hoặc xem trước đơn đề nghị cấp mới, đổi, cấp lại, kiểm tra phục hồi điểm và đơn cấp bằng quốc tế.',
+      'Bỏ biểu mẫu đơn đề nghị giấy theo Thông tư 108/2026/TT-BCA; kê khai trực tiếp trên VNeID hoặc Cổng DVC Bộ Công an.',
     legalCardTitle: 'CĂN CỨ PHÁP LÝ QUAN TRỌNG',
     legalCardLinkText: 'Xem tất cả',
     legalCardDesc:
@@ -133,25 +350,25 @@ export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
     },
   },
   contact: {
-    civicImageUrl: '/src/assets/images/danang_civic_traffic_1794322105604.jpg',
-    civicKicker: 'Vì bình yên các tuyến đường và sự hài lòng của nhân dân',
+    civicImageUrl: '/src/assets/images/csgt_danang_driving_yard_1798865265711.jpg',
+    civicKicker: 'Đội sát hạch cấp GPLX – Phòng CSGT Công an TP Đà Nẵng',
     civicCaption:
-      'Công an thành phố Đà Nẵng cam kết giải quyết thủ tục hành chính công khai, minh bạch, đúng hẹn',
+      'Giải quyết thủ tục hành chính về Giấy phép lái xe công khai, minh bạch, đúng hẹn, phục vụ nhân dân',
     branches: [
       {
         title: 'Trụ sở Phòng Cảnh sát giao thông – Cơ sở 1',
         address: 'Số 18 Võ An Ninh, phường Hòa Xuân, thành phố Đà Nẵng',
         role: 'Trụ sở chính chỉ đạo nghiệp vụ, tiếp công dân, tiếp nhận và giải quyết thủ tục hành chính về Giấy phép lái xe.',
-        phone: '0236.3822.345',
-        time: 'Thứ Hai – Thứ Sáu (Sáng: 07h30 – 11h30 | Chiều: 13h00 – 17h00) & Sáng Thứ Bảy (07h30 – 11h30)',
+        phone: '0236.3821.306',
+        time: 'Thứ Hai – Thứ Sáu (Sáng: 07h30 – 11h30 | Chiều: 13h00 – 17h00) & Sáng Thứ Bảy (07h30 – 11h30) (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
         isMain: true,
       },
       {
         title: 'Điểm Tiếp nhận & Giải quyết TTHC – Cơ sở 2',
         address: 'Số 41 Trần Quý Cáp, phường Bàn Thạch, thành phố Đà Nẵng',
         role: 'Tiếp nhận hồ sơ cấp đổi, cấp lại GPLX, chụp ảnh trực tiếp, đối soát dữ liệu và hướng dẫn nộp hồ sơ trực tuyến qua VNeID.',
-        phone: '0236.3821.199',
-        time: 'Thứ Hai – Thứ Sáu (Sáng: 07h30 – 11h30 | Chiều: 13h00 – 17h00) & Sáng Thứ Bảy (07h30 – 11h30)',
+        phone: '0236.3821.306',
+        time: 'Thứ Hai – Thứ Sáu (Sáng: 07h30 – 11h30 | Chiều: 13h00 – 17h00) & Sáng Thứ Bảy (07h30 – 11h30) (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
         isMain: false,
       },
     ],
@@ -187,8 +404,8 @@ export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
     morningHours: 'Sáng: 07h30 – 11h30',
     afternoonHours: 'Chiều: 13h00 – 17h00',
     saturdayLabel: 'Sáng Thứ Bảy:',
-    saturdayHours: 'Tiếp nhận hồ sơ: 07h30 – 11h30',
-    hotline: '0236.3822.345',
+    saturdayHours: 'Tiếp nhận hồ sơ: 07h30 – 11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)',
+    hotline: '0236.3821.306',
     email: 'csgt.catp@danang.gov.vn',
     linksTitle: 'Liên kết cổng thông tin',
     externalLinks: [
@@ -204,7 +421,7 @@ export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
       },
       {
         label: 'Cổng Dịch vụ công Quốc gia',
-        url: 'https://dichvucong.gov.vn',
+        url: 'https://dvc-gplx.csgt.bocongan.gov.vn/p/home/dvc-trang-chu.html',
         isHighlighted: false,
       },
     ],
@@ -227,15 +444,15 @@ export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
     noticeContent:
       'Lệ phí cấp mới, cấp đổi, cấp lại Giấy phép lái xe áp dụng thống nhất 115.000 VNĐ / lần. Công dân có thể nộp hồ sơ trực tuyến qua Cổng Dịch vụ công Bộ Công an hoặc trực tiếp tại Cơ sở 1 và Cơ sở 2 Phòng CSGT Công an TP Đà Nẵng.',
     cardActionText: 'Xem hướng dẫn',
-    detailTabAll: 'Xem toàn bộ (9 mục)',
+    detailTabAll: 'Xem toàn bộ (8 mục)',
     detailTabDossier: '1. Điều kiện & Hồ sơ',
     detailTabSteps: '2. Cách nộp & Quy trình',
     detailTabLegal: '3. Lệ phí, Pháp lý & Hỏi đáp',
-    detailHoursNote: 'Tiếp nhận giờ hành chính từ Thứ Hai đến sáng Thứ Bảy hàng tuần.',
+    detailHoursNote: 'Tiếp nhận giờ hành chính từ Thứ Hai đến sáng Thứ Bảy hàng tuần (trừ các ngày nghỉ lễ theo quy định của Nhà nước).',
     detailVneidNote: 'Dữ liệu được cập nhật và đồng bộ trực tiếp lên ứng dụng định danh điện tử VNeID cấp độ 2.',
     detailSupportTitle: 'Cần hỗ trợ thêm khi thực hiện thủ tục này?',
     detailSupportDesc:
-      'Cán bộ Phòng Cảnh sát giao thông Công an TP Đà Nẵng sẵn sàng hướng dẫn trực tiếp qua đường dây nóng 0236.3822.345.',
+      'Cán bộ Phòng Cảnh sát giao thông Công an TP Đà Nẵng sẵn sàng hướng dẫn trực tiếp qua đường dây nóng 0236.3821.306.',
   },
   wizard: {
     cases: [
@@ -328,7 +545,7 @@ export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
           examRequired: 'Không phải sát hạch',
           fee: '115.000 VNĐ / lần',
           dossier: [
-            'Đơn đề nghị đổi GPLX',
+            'Khai báo đổi GPLX trực tuyến qua VNeID / Cổng DVC (bỏ đơn giấy)',
             'Giấy khám sức khỏe người lái xe (trong 06 tháng)',
             'Bản sao GPLX hiện tại',
             'Thẻ Căn cước / CCCD',
@@ -349,7 +566,7 @@ export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
           examRequired: 'Miễn sát hạch (Không phải thi lại lý thuyết hoặc thực hành)',
           fee: '115.000 VNĐ / lần',
           dossier: [
-            'Đơn đề nghị đổi GPLX',
+            'Khai báo đổi GPLX trực tuyến qua VNeID / Cổng DVC (bỏ đơn giấy)',
             'Giấy khám sức khỏe người lái xe có kết luận đủ điều kiện',
             'Bản sao GPLX quá hạn',
             'Thẻ Căn cước / CCCD',
@@ -370,7 +587,7 @@ export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
           examRequired: 'Bắt buộc Sát hạch lại Lý thuyết (Miễn thi thực hành)',
           fee: '115.000 VNĐ / lần (lệ phí cấp GPLX)',
           dossier: [
-            'Đơn đề nghị sát hạch lại GPLX quá hạn (theo Mẫu 05)',
+            'Đăng ký sát hạch phục hồi trực tuyến qua VNeID / Cổng DVC (bỏ đơn giấy theo TT 108)',
             'Giấy khám sức khỏe của người lái xe (bắt buộc)',
             'Bản sao GPLX quá hạn kèm bản chính đối chiếu',
             'Hồ sơ gốc lái xe (nếu còn)',
@@ -392,7 +609,7 @@ export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
           examRequired: 'Sát hạch lại toàn bộ: Lý thuyết + Mô phỏng + Thực hành hình + Thực hành đường trường',
           fee: '115.000 VNĐ / lần (lệ phí cấp GPLX)',
           dossier: [
-            'Đơn đề nghị dự sát hạch lại GPLX (theo Mẫu 05)',
+            'Đăng ký sát hạch phục hồi trực tuyến qua VNeID / Cổng DVC (bỏ đơn giấy theo TT 108)',
             'Giấy khám sức khỏe người lái xe do cơ sở y tế cấp',
             'Bản sao GPLX quá hạn',
             'Hồ sơ gốc đào tạo lái xe (nếu có)',
@@ -429,6 +646,10 @@ export function mergePortalConfig(raw?: Partial<PortalConfig> | null): PortalCon
     banner: {
       ...DEFAULT_PORTAL_CONFIG.banner,
       ...(input.banner || {}),
+      heroSlides:
+        Array.isArray(input.banner?.heroSlides) && input.banner!.heroSlides.length > 0
+          ? input.banner!.heroSlides
+          : DEFAULT_PORTAL_CONFIG.banner.heroSlides,
       quickSearchTags:
         Array.isArray(input.banner?.quickSearchTags)
           ? input.banner!.quickSearchTags
@@ -449,6 +670,14 @@ export function mergePortalConfig(raw?: Partial<PortalConfig> | null): PortalCon
     home: {
       ...DEFAULT_PORTAL_CONFIG.home,
       ...(input.home || {}),
+      medicalFacilities:
+        Array.isArray(input.home?.medicalFacilities) && input.home!.medicalFacilities.length > 0
+          ? input.home!.medicalFacilities
+          : DEFAULT_PORTAL_CONFIG.home.medicalFacilities,
+      gplxPoints:
+        Array.isArray(input.home?.gplxPoints) && input.home!.gplxPoints.length > 0
+          ? input.home!.gplxPoints
+          : DEFAULT_PORTAL_CONFIG.home.gplxPoints,
     },
     pageBanners: {
       articles: {

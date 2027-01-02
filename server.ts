@@ -10,7 +10,6 @@ import { fileURLToPath } from 'node:url';
 import { INITIAL_PROCEDURES } from './src/data/proceduresData.ts';
 import { INITIAL_LEGAL_DOCS } from './src/data/legalDocsData.ts';
 import { INITIAL_FAQS } from './src/data/faqsData.ts';
-import { OFFICIAL_ADMIN_FORMS } from './src/data/formsData.ts';
 import { DEFAULT_PORTAL_CONFIG, mergePortalConfig } from './src/data/portalConfigDefaults.ts';
 import type {
   AdminRole,
@@ -20,7 +19,6 @@ import type {
   LegalDocument,
   PortalConfig,
   Procedure,
-  ProcedureForm,
   UploadedFileMeta,
 } from './src/types/index.ts';
 
@@ -147,6 +145,8 @@ db.exec(`
 
 // Persistent HMAC secret for signed session tokens
 function getSigningSecret(): string {
+  const envSecret = (process.env.SESSION_SECRET || '').trim();
+  if (envSecret.length >= 16) return envSecret;
   const row = db
     .prepare('SELECT value FROM app_secrets WHERE key = ?')
     .get('session_secret') as { value: string } | undefined;
@@ -160,6 +160,108 @@ function getSigningSecret(): string {
 }
 
 const SIGNING_SECRET = getSigningSecret();
+
+const BOOTSTRAP_ADMIN_EMAIL = (
+  process.env.BOOTSTRAP_ADMIN_EMAIL || 'datday16@gmail.com'
+)
+  .trim()
+  .toLowerCase();
+
+const ALLOWED_EXTRA_ADMIN_EMAILS = new Set(
+  (process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+);
+
+const ENV_ADMIN_PASSCODE = (process.env.ADMIN_PASSCODE || '').trim();
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hashB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function needsAdminPasscodeSetup(): boolean {
+  if (ENV_ADMIN_PASSCODE.length > 0) return false;
+  const activeAdmins = (
+    db
+      .prepare(`SELECT COUNT(*) as c FROM passcode_accounts WHERE role = 'admin' AND status = 'active'`)
+      .get() as { c: number }
+  ).c;
+  return activeAdmins === 0;
+}
+
+function sanitizeSafeUrlServer(raw: unknown, allowEmpty = true): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return allowEmpty ? '' : '';
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed.slice(0, 500);
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.href.slice(0, 500);
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeFileMetaArray(raw: unknown): UploadedFileMeta[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(0, 20)
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => {
+      const safeUrl = sanitizeSafeUrlServer(item.url);
+      const safeDownloadUrl = sanitizeSafeUrlServer(item.downloadUrl) || safeUrl;
+      return {
+        id: String(item.id || '').slice(0, 128),
+        originalName: String(item.originalName || '').replace(/[\r\n\0]/g, '').slice(0, 180),
+        mimeType: String(item.mimeType || 'application/octet-stream').slice(0, 120),
+        size: Number.isFinite(Number(item.size)) ? Math.max(0, Number(item.size)) : 0,
+        kind: item.kind === 'image' ? 'image' : 'document',
+        url: safeUrl,
+        downloadUrl: safeDownloadUrl,
+        createdAt: String(item.createdAt || new Date().toISOString()).slice(0, 64),
+      } as UploadedFileMeta;
+    })
+    .filter((f) => Boolean(f.id && f.url));
+}
+
+function createRateLimiter(windowMs: number, maxRequests: number, errorMessage: string) {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+
+  const cleanup = () => {
+    const now = Date.now();
+    for (const [key, entry] of buckets.entries()) {
+      if (now >= entry.resetAt) buckets.delete(key);
+    }
+  };
+
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    if (buckets.size > 5000) cleanup();
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const current = buckets.get(ip);
+    if (!current || now >= current.resetAt) {
+      buckets.set(ip, { count: 1, resetAt: now + windowMs });
+      next();
+      return;
+    }
+    current.count += 1;
+    if (current.count > maxRequests) {
+      const retrySec = Math.max(1, Math.ceil((current.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retrySec));
+      res.status(429).json({ error: errorMessage });
+      return;
+    }
+    next();
+  };
+}
 
 function hashPasscode(passcode: string, salt?: string): { hash: string; salt: string } {
   const s = salt || crypto.randomBytes(16).toString('hex');
@@ -237,29 +339,31 @@ function writeAuditLog(userName: string, action: string, target: string, details
   ).run(`log-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`, formatNowVi(), userName, action, target, details);
 }
 
-// Seed Initial Data on First Run
+// Seed Initial Data on First Run (Never seeds hardcoded passcodes)
 function seedInitialData(): void {
-  const accountCount = (db.prepare('SELECT COUNT(*) as c FROM passcode_accounts').get() as { c: number }).c;
-  if (accountCount === 0) {
-    const now = new Date().toISOString();
-    const defaults: Array<{ id: string; name: string; rank: string; role: AdminRole; passcode: string }> = [
-      { id: 'acc-admin-1', name: 'Nguyễn Văn An', rank: 'Đại úy', role: 'admin', passcode: 'CSGT-ADMIN-2026' },
-      { id: 'acc-editor-1', name: 'Trần Thị Bình', rank: 'Thượng úy', role: 'editor', passcode: 'CSGT-BTV-2026' },
-      { id: 'acc-viewer-1', name: 'Lê Hoàng Nam', rank: 'Trung úy', role: 'viewer', passcode: 'CSGT-XEM-2026' },
-    ];
-    const insertAcc = db.prepare(`
-      INSERT INTO passcode_accounts (id, name, rank, role, passcode_hash, passcode_salt, passcode_hint, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)
-    `);
-    for (const acc of defaults) {
-      const { hash, salt } = hashPasscode(acc.passcode);
-      insertAcc.run(acc.id, acc.name, acc.rank, acc.role, hash, salt, maskPasscodeHint(acc.passcode), now);
+  // One-time security remediation: revoke legacy seeded default passcode accounts
+  const purgedLegacy = db
+    .prepare('SELECT value FROM app_secrets WHERE key = ?')
+    .get('security_purge_legacy_passcodes_v1') as { value: string } | undefined;
+  if (!purgedLegacy) {
+    const legacyRemoved = db
+      .prepare(
+        `DELETE FROM passcode_accounts
+         WHERE id IN ('acc-admin-1', 'acc-editor-1', 'acc-viewer-1')
+           AND passcode_hint LIKE 'CS%26'`
+      )
+      .run();
+    if (legacyRemoved.changes > 0) {
+      writeAuditLog(
+        'Hệ thống bảo mật',
+        'Thu hồi mã Passcode mặc định cũ',
+        `${legacyRemoved.changes} tài khoản khởi tạo`,
+        'Đã gỡ bỏ các tài khoản dùng mã Passcode mặc định cũ để đảm bảo an toàn.'
+      );
     }
-    writeAuditLog(
-      'Hệ thống khởi tạo',
-      'Tạo tài khoản Passcode mặc định',
-      'Bộ phân quyền ban đầu',
-      'Khởi tạo 3 tài khoản Passcode (Quản trị viên, Biên tập viên, Người xem)'
+    db.prepare('INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?, ?)').run(
+      'security_purge_legacy_passcodes_v1',
+      '1'
     );
   }
 
@@ -304,16 +408,6 @@ function seedInitialData(): void {
     );
   }
 
-  const formsCount = (db.prepare('SELECT COUNT(*) as c FROM admin_forms').get() as { c: number }).c;
-  if (formsCount === 0) {
-    const insertForm = db.prepare(
-      'INSERT INTO admin_forms (id, sort_order, data_json, updated_at) VALUES (?, ?, ?, ?)'
-    );
-    OFFICIAL_ADMIN_FORMS.forEach((f, idx) => {
-      insertForm.run(f.id, idx, JSON.stringify(f), new Date().toISOString());
-    });
-  }
-
   const articlesSeeded = db
     .prepare('SELECT value FROM app_secrets WHERE key = ?')
     .get('articles_seeded') as { value: string } | undefined;
@@ -340,11 +434,11 @@ function seedInitialData(): void {
       },
       {
         id: 'art-02',
-        title: 'Triển khai quy trình kiểm tra kiến thức pháp luật để phục hồi điểm GPLX theo Luật mới',
+        title: 'Triển khai quy trình kiểm tra kiến thức pháp luật để phục hồi điểm GPLX theo Thông tư 108',
         category: 'Quy định mới',
         excerpt: 'Thông báo về việc tổ chức các đợt kiểm tra lý thuyết trật tự, an toàn giao thông đường bộ định kỳ hàng tuần cho người có GPLX bị trừ hết 12 điểm đủ điều kiện.',
         content:
-          'Căn cứ Điều 58 Luật Trật tự, an toàn giao thông đường bộ 2024 và Thông tư số 108/2026/TT-BCA, Phòng Cảnh sát giao thông Công an TP Đà Nẵng thông báo lịch tiếp nhận đăng ký và tổ chức kiểm tra kiến thức pháp luật trật tự ATGT đường bộ cho người lái xe đã qua thời hạn ít nhất 06 tháng kể từ ngày bị trừ hết 12 điểm.\n\nĐiều kiện tham dự:\n1. Đã chấp hành xong toàn bộ các quyết định xử phạt vi phạm hành chính liên quan.\n2. Đủ thời hạn tối thiểu 06 tháng tính từ ngày bị trừ hết 12 điểm.\n3. Có đơn đề nghị kiểm tra phục hồi điểm theo mẫu quy định.\n\nNgay sau khi đạt yêu cầu bài kiểm tra trên máy tính, hệ thống dữ liệu sẽ cập nhật phục hồi đủ 12 điểm trong ngày làm việc.',
+          'Căn cứ Điều 58 Luật Trật tự, an toàn giao thông đường bộ 2024 và Thông tư số 108/2026/TT-BCA, Phòng Cảnh sát giao thông Công an TP Đà Nẵng thông báo lịch tiếp nhận đăng ký và tổ chức kiểm tra kiến thức pháp luật trật tự ATGT đường bộ cho người lái xe đã qua thời hạn ít nhất 06 tháng kể từ ngày bị trừ hết 12 điểm.\n\nĐiều kiện tham dự:\n1. Đã chấp hành xong toàn bộ các quyết định xử phạt vi phạm hành chính liên quan.\n2. Đủ thời hạn tối thiểu 06 tháng tính từ ngày bị trừ hết 12 điểm.\n3. Đăng ký kiểm tra trực tuyến qua Cổng Dịch vụ công Bộ Công an / tài khoản VNeID theo Thông tư 108/2026/TT-BCA.\n\nNgay sau khi đạt yêu cầu bài kiểm tra trên máy tính, hệ thống dữ liệu sẽ cập nhật phục hồi đủ 12 điểm trong ngày làm việc.',
         status: 'published',
         isPinned: true,
         images: [],
@@ -361,7 +455,7 @@ function seedInitialData(): void {
         category: 'Cảnh báo an ninh',
         excerpt: 'Công an TP Đà Nẵng khuyến cáo người dân không cung cấp mã OTP, thông tin tài khoản ngân hàng và tuyệt đối không tin các quảng cáo cấp đổi bằng lái xe không cần thi cử.',
         content:
-          'Phòng CSGT Công an TP Đà Nẵng khẳng định: Lực lượng CSGT không làm việc qua điện thoại để yêu cầu công dân chuyển tiền phạt nguội hoặc nộp phí làm GPLX vào tài khoản cá nhân.\n\nMọi thủ tục cấp mới, đổi, cấp lại và kiểm tra sát hạch phục hồi điểm GPLX đều được tiếp nhận công khai, minh bạch tại trụ sở Phòng CSGT (Cơ sở 1: Số 18 Võ An Ninh, phường Hòa Xuân, thành phố Đà Nẵng; Cơ sở 2: Số 41 Trần Quý Cáp, phường Bàn Thạch, thành phố Đà Nẵng) hoặc trực tuyến qua Cổng Dịch vụ công Bộ Công an.\n\nNếu phát hiện dấu hiệu lừa đảo, đề nghị công dân báo ngay về Đường dây nóng Trực ban Phòng CSGT Đà Nẵng: 0236.3822.345.',
+          'Phòng CSGT Công an TP Đà Nẵng khẳng định: Lực lượng CSGT không làm việc qua điện thoại để yêu cầu công dân chuyển tiền phạt nguội hoặc nộp phí làm GPLX vào tài khoản cá nhân.\n\nMọi thủ tục cấp mới, đổi, cấp lại và kiểm tra sát hạch phục hồi điểm GPLX đều được tiếp nhận công khai, minh bạch tại trụ sở Phòng CSGT (Cơ sở 1: Số 18 Võ An Ninh, phường Hòa Xuân, thành phố Đà Nẵng; Cơ sở 2: Số 41 Trần Quý Cáp, phường Bàn Thạch, thành phố Đà Nẵng) hoặc trực tuyến qua Cổng Dịch vụ công Bộ Công an.\n\nNếu phát hiện dấu hiệu lừa đảo, đề nghị công dân báo ngay về Đường dây nóng Trực ban Phòng CSGT Đà Nẵng: 0236.3821.306.',
         status: 'published',
         isPinned: false,
         images: [],
@@ -503,9 +597,9 @@ function seedInitialData(): void {
     const art3 = db.prepare('SELECT id, content FROM articles WHERE id = ?').get('art-03') as
       | { id: string; content: string }
       | undefined;
-    if (art3 && art3.content.includes('Lý Tự Trọng')) {
+    if (art3 && (art3.content.includes('Lý Tự Trọng') || art3.content.includes('0236.3822.345'))) {
       db.prepare('UPDATE articles SET content = ?, updated_at = ? WHERE id = ?').run(
-        'Phòng CSGT Công an TP Đà Nẵng khẳng định: Lực lượng CSGT không làm việc qua điện thoại để yêu cầu công dân chuyển tiền phạt nguội hoặc nộp phí làm GPLX vào tài khoản cá nhân.\n\nMọi thủ tục cấp mới, đổi, cấp lại và kiểm tra sát hạch phục hồi điểm GPLX đều được tiếp nhận công khai, minh bạch tại trụ sở Phòng CSGT (Cơ sở 1: Số 18 Võ An Ninh, phường Hòa Xuân, thành phố Đà Nẵng; Cơ sở 2: Số 41 Trần Quý Cáp, phường Bàn Thạch, thành phố Đà Nẵng) hoặc trực tuyến qua Cổng Dịch vụ công Bộ Công an.\n\nNếu phát hiện dấu hiệu lừa đảo, đề nghị công dân báo ngay về Đường dây nóng Trực ban Phòng CSGT Đà Nẵng: 0236.3822.345.',
+        'Phòng CSGT Công an TP Đà Nẵng khẳng định: Lực lượng CSGT không làm việc qua điện thoại để yêu cầu công dân chuyển tiền phạt nguội hoặc nộp phí làm GPLX vào tài khoản cá nhân.\n\nMọi thủ tục cấp mới, đổi, cấp lại và kiểm tra sát hạch phục hồi điểm GPLX đều được tiếp nhận công khai, minh bạch tại trụ sở Phòng CSGT (Cơ sở 1: Số 18 Võ An Ninh, phường Hòa Xuân, thành phố Đà Nẵng; Cơ sở 2: Số 41 Trần Quý Cáp, phường Bàn Thạch, thành phố Đà Nẵng) hoặc trực tuyến qua Cổng Dịch vụ công Bộ Công an.\n\nNếu phát hiện dấu hiệu lừa đảo, đề nghị công dân báo ngay về Đường dây nóng Trực ban Phòng CSGT Đà Nẵng: 0236.3821.306.',
         nowIso,
         'art-03'
       );
@@ -516,9 +610,435 @@ function seedInitialData(): void {
       '1'
     );
   }
+
+  // Ensure SQLite portal_config does not hold stale phone numbers, legacy links, working hours, or form references
+  const existingCfgRow = db
+    .prepare('SELECT data_json FROM portal_config WHERE id = ?')
+    .get('default') as { data_json: string } | undefined;
+  if (existingCfgRow) {
+    let fixedJson = existingCfgRow.data_json;
+    let cfgDirty = false;
+    if (
+      fixedJson.includes('0236.3822.345') ||
+      fixedJson.includes('9 mục') ||
+      fixedJson.toLowerCase().includes('đơn đề nghị')
+    ) {
+      fixedJson = fixedJson
+        .replace(/0236\.3822\.345/g, '0236.3821.306')
+        .replace(/9 mục/g, '8 mục')
+        .replace(/Đơn đề nghị[^"]*/gi, 'Khai báo trực tuyến qua VNeID / Cổng DVC (bỏ đơn giấy theo TT 108)');
+      cfgDirty = true;
+    }
+
+    const portalCfgMigrated = db
+      .prepare('SELECT value FROM app_secrets WHERE key = ?')
+      .get('portal_config_tt108_hours_link_v1') as { value: string } | undefined;
+    if (!portalCfgMigrated) {
+      try {
+        const parsedCfg = JSON.parse(fixedJson) as Record<string, any>;
+        if (parsedCfg?.footer?.externalLinks && Array.isArray(parsedCfg.footer.externalLinks)) {
+          parsedCfg.footer.externalLinks = parsedCfg.footer.externalLinks.map((lnk: any) =>
+            lnk?.url === 'https://dichvucong.gov.vn' ||
+            (typeof lnk?.label === 'string' &&
+              lnk.label.toLowerCase().includes('cổng dịch vụ công quốc gia') &&
+              typeof lnk?.url === 'string' &&
+              lnk.url.includes('dichvucong.gov.vn'))
+              ? { ...lnk, url: 'https://dvc-gplx.csgt.bocongan.gov.vn/p/home/dvc-trang-chu.html' }
+              : lnk
+          );
+        }
+        if (parsedCfg?.footer?.saturdayHours === 'Tiếp nhận hồ sơ: 07h30 – 11h30') {
+          parsedCfg.footer.saturdayHours =
+            'Tiếp nhận hồ sơ: 07h30 – 11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)';
+        }
+        if (
+          parsedCfg?.proceduresSection?.detailHoursNote ===
+          'Tiếp nhận giờ hành chính từ Thứ Hai đến sáng Thứ Bảy hàng tuần.'
+        ) {
+          parsedCfg.proceduresSection.detailHoursNote =
+            'Tiếp nhận giờ hành chính từ Thứ Hai đến sáng Thứ Bảy hàng tuần (trừ các ngày nghỉ lễ theo quy định của Nhà nước).';
+        }
+        if (Array.isArray(parsedCfg?.home?.gplxPoints)) {
+          parsedCfg.home.gplxPoints = parsedCfg.home.gplxPoints.map((pt: any) => ({
+            ...pt,
+            hours:
+              pt?.hours === 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30'
+                ? 'T2–T6: 07h30–11h30, 13h00–17h00 | Sáng T7: 07h30–11h30 (trừ các ngày nghỉ lễ theo quy định của Nhà nước)'
+                : pt?.hours,
+          }));
+        }
+        if (Array.isArray(parsedCfg?.contact?.branches)) {
+          parsedCfg.contact.branches = parsedCfg.contact.branches.map((b: any) => ({
+            ...b,
+            time:
+              b?.time ===
+              'Thứ Hai – Thứ Sáu (Sáng: 07h30 – 11h30 | Chiều: 13h00 – 17h00) & Sáng Thứ Bảy (07h30 – 11h30)'
+                ? 'Thứ Hai – Thứ Sáu (Sáng: 07h30 – 11h30 | Chiều: 13h00 – 17h00) & Sáng Thứ Bảy (07h30 – 11h30) (trừ các ngày nghỉ lễ theo quy định của Nhà nước)'
+                : b?.time,
+          }));
+        }
+        fixedJson = JSON.stringify(parsedCfg);
+        cfgDirty = true;
+      } catch {
+        // ignore invalid json
+      }
+      db.prepare('INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?, ?)').run(
+        'portal_config_tt108_hours_link_v1',
+        '1'
+      );
+    }
+
+    const gplxPoints19Migrated = db
+      .prepare('SELECT value FROM app_secrets WHERE key = ?')
+      .get('portal_config_gplx_points_19_v1') as { value: string } | undefined;
+    if (!gplxPoints19Migrated) {
+      try {
+        const parsedCfg = JSON.parse(fixedJson) as Record<string, any>;
+        if (!parsedCfg.home || typeof parsedCfg.home !== 'object') {
+          parsedCfg.home = {};
+        }
+        parsedCfg.home.gplxPointsSubtitle = DEFAULT_PORTAL_CONFIG.home.gplxPointsSubtitle;
+        parsedCfg.home.gplxPoints = DEFAULT_PORTAL_CONFIG.home.gplxPoints;
+        fixedJson = JSON.stringify(parsedCfg);
+        cfgDirty = true;
+      } catch {
+        // ignore invalid json
+      }
+      db.prepare('INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?, ?)').run(
+        'portal_config_gplx_points_19_v1',
+        '1'
+      );
+    }
+
+    if (cfgDirty) {
+      db.prepare('UPDATE portal_config SET data_json = ?, updated_at = ? WHERE id = ?').run(
+        fixedJson,
+        new Date().toISOString(),
+        'default'
+      );
+    }
+  }
+
+  // One-time migration: update legacy statusBadge on procedures 1, 2, 3, 5 to Thông tư 108/TT-BCA 2026
+  const badgeMigrated = db
+    .prepare('SELECT value FROM app_secrets WHERE key = ?')
+    .get('procedures_tt108_badge_v1') as { value: string } | undefined;
+  if (!badgeMigrated) {
+    const legacyBadges = new Set([
+      'Áp dụng Luật mới 2024',
+      'Dịch vụ công toàn trình',
+      'Có thời gian tra cứu xác minh',
+      'Bảng phân loại 4 mốc thời gian',
+    ]);
+    const targetIds = ['gplx-01', 'gplx-02', 'gplx-03', 'gplx-05'];
+    for (const pid of targetIds) {
+      const row = db
+        .prepare('SELECT data_json FROM procedures WHERE id = ?')
+        .get(pid) as { data_json: string } | undefined;
+      if (row) {
+        try {
+          const parsed = JSON.parse(row.data_json) as Procedure;
+          const badge = (parsed.statusBadge || '').trim();
+          if (!badge || legacyBadges.has(badge) || /^khoản\b/i.test(badge)) {
+            parsed.statusBadge = 'Áp dụng Thông tư 108/TT-BCA 2026';
+            db.prepare('UPDATE procedures SET data_json = ?, updated_at = ? WHERE id = ?').run(
+              JSON.stringify(parsed),
+              new Date().toISOString(),
+              pid
+            );
+          }
+        } catch {
+          // ignore invalid json
+        }
+      }
+    }
+    db.prepare('INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?, ?)').run(
+      'procedures_tt108_badge_v1',
+      '1'
+    );
+  }
+
+  // One-time migration: update statusBadge on gplx-04 and gplx-06
+  const badgeV2Migrated = db
+    .prepare('SELECT value FROM app_secrets WHERE key = ?')
+    .get('procedures_tt108_badge_v2') as { value: string } | undefined;
+  if (!badgeV2Migrated) {
+    const v2Targets: Array<{ id: string; legacy: string; next: string }> = [
+      {
+        id: 'gplx-04',
+        legacy: 'Quy định mới trọng tâm 2024',
+        next: 'Áp dụng Thông tư 105/TT-BCA 2026',
+      },
+      {
+        id: 'gplx-06',
+        legacy: 'Chuẩn Công ước Vienna 1968',
+        next: 'Chuẩn Công ước Vienna 1968 & Thông tư 108/TT-BCA 2026',
+      },
+    ];
+    for (const item of v2Targets) {
+      const row = db
+        .prepare('SELECT data_json FROM procedures WHERE id = ?')
+        .get(item.id) as { data_json: string } | undefined;
+      if (row) {
+        try {
+          const parsed = JSON.parse(row.data_json) as Procedure;
+          const badge = (parsed.statusBadge || '').trim();
+          if (!badge || badge === item.legacy) {
+            parsed.statusBadge = item.next;
+            db.prepare('UPDATE procedures SET data_json = ?, updated_at = ? WHERE id = ?').run(
+              JSON.stringify(parsed),
+              new Date().toISOString(),
+              item.id
+            );
+          }
+        } catch {
+          // ignore invalid json
+        }
+      }
+    }
+    db.prepare('INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?, ?)').run(
+      'procedures_tt108_badge_v2',
+      '1'
+    );
+  }
+
+  // One-time migration: update gplx-01 to Thông tư 108/2026/TT-BCA content dated 24/12/2026
+  const gplx01Migrated = db
+    .prepare('SELECT value FROM app_secrets WHERE key = ?')
+    .get('procedures_gplx01_tt108_2026_12_24_v1') as { value: string } | undefined;
+  if (!gplx01Migrated) {
+    const freshGplx01 = INITIAL_PROCEDURES.find((p) => p.id === 'gplx-01');
+    const row = db
+      .prepare('SELECT data_json, is_hidden FROM procedures WHERE id = ?')
+      .get('gplx-01') as { data_json: string; is_hidden: number } | undefined;
+    if (freshGplx01 && row) {
+      const updatedProc: Procedure = {
+        ...freshGplx01,
+        isHidden: Boolean(row.is_hidden),
+      };
+      db.prepare('UPDATE procedures SET slug = ?, data_json = ?, updated_at = ? WHERE id = ?').run(
+        updatedProc.slug,
+        JSON.stringify(updatedProc),
+        new Date().toISOString(),
+        'gplx-01'
+      );
+    }
+    db.prepare('INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?, ?)').run(
+      'procedures_gplx01_tt108_2026_12_24_v1',
+      '1'
+    );
+  }
+
+  // One-time migration: update gplx-02 to Thông tư 108/2026/TT-BCA content dated 24/12/2026
+  const gplx02Migrated = db
+    .prepare('SELECT value FROM app_secrets WHERE key = ?')
+    .get('procedures_gplx02_tt108_2026_12_24_v1') as { value: string } | undefined;
+  if (!gplx02Migrated) {
+    const freshGplx02 = INITIAL_PROCEDURES.find((p) => p.id === 'gplx-02');
+    const row = db
+      .prepare('SELECT data_json, is_hidden FROM procedures WHERE id = ?')
+      .get('gplx-02') as { data_json: string; is_hidden: number } | undefined;
+    if (freshGplx02 && row) {
+      const updatedProc: Procedure = {
+        ...freshGplx02,
+        isHidden: Boolean(row.is_hidden),
+      };
+      db.prepare('UPDATE procedures SET slug = ?, data_json = ?, updated_at = ? WHERE id = ?').run(
+        updatedProc.slug,
+        JSON.stringify(updatedProc),
+        new Date().toISOString(),
+        'gplx-02'
+      );
+    }
+    db.prepare('INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?, ?)').run(
+      'procedures_gplx02_tt108_2026_12_24_v1',
+      '1'
+    );
+  }
+
+  // One-time migration: update gplx-03 to Thông tư 108/2026/TT-BCA content dated 24/12/2026
+  const gplx03Migrated = db
+    .prepare('SELECT value FROM app_secrets WHERE key = ?')
+    .get('procedures_gplx03_tt108_2026_12_24_v1') as { value: string } | undefined;
+  if (!gplx03Migrated) {
+    const freshGplx03 = INITIAL_PROCEDURES.find((p) => p.id === 'gplx-03');
+    const row = db
+      .prepare('SELECT data_json, is_hidden FROM procedures WHERE id = ?')
+      .get('gplx-03') as { data_json: string; is_hidden: number } | undefined;
+    if (freshGplx03 && row) {
+      const updatedProc: Procedure = {
+        ...freshGplx03,
+        isHidden: Boolean(row.is_hidden),
+      };
+      db.prepare('UPDATE procedures SET slug = ?, data_json = ?, updated_at = ? WHERE id = ?').run(
+        updatedProc.slug,
+        JSON.stringify(updatedProc),
+        new Date().toISOString(),
+        'gplx-03'
+      );
+    }
+    db.prepare('INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?, ?)').run(
+      'procedures_gplx03_tt108_2026_12_24_v1',
+      '1'
+    );
+  }
+
+  // One-time migration: update gplx-04 to Thông tư 105/2026/TT-BCA content dated 24/12/2026
+  const gplx04Migrated = db
+    .prepare('SELECT value FROM app_secrets WHERE key = ?')
+    .get('procedures_gplx04_tt105_2026_12_24_v1') as { value: string } | undefined;
+  if (!gplx04Migrated) {
+    const freshGplx04 = INITIAL_PROCEDURES.find((p) => p.id === 'gplx-04');
+    const row = db
+      .prepare('SELECT data_json, is_hidden FROM procedures WHERE id = ?')
+      .get('gplx-04') as { data_json: string; is_hidden: number } | undefined;
+    if (freshGplx04 && row) {
+      const updatedProc: Procedure = {
+        ...freshGplx04,
+        isHidden: Boolean(row.is_hidden),
+      };
+      db.prepare('UPDATE procedures SET slug = ?, data_json = ?, updated_at = ? WHERE id = ?').run(
+        updatedProc.slug,
+        JSON.stringify(updatedProc),
+        new Date().toISOString(),
+        'gplx-04'
+      );
+    }
+    db.prepare('INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?, ?)').run(
+      'procedures_gplx04_tt105_2026_12_24_v1',
+      '1'
+    );
+  }
+
+  // One-time migration: update gplx-05 to Thông tư 108/2026/TT-BCA content dated 24/12/2026
+  const gplx05Migrated = db
+    .prepare('SELECT value FROM app_secrets WHERE key = ?')
+    .get('procedures_gplx05_tt108_2026_12_24_v1') as { value: string } | undefined;
+  if (!gplx05Migrated) {
+    const freshGplx05 = INITIAL_PROCEDURES.find((p) => p.id === 'gplx-05');
+    const row = db
+      .prepare('SELECT data_json, is_hidden FROM procedures WHERE id = ?')
+      .get('gplx-05') as { data_json: string; is_hidden: number } | undefined;
+    if (freshGplx05 && row) {
+      const updatedProc: Procedure = {
+        ...freshGplx05,
+        isHidden: Boolean(row.is_hidden),
+      };
+      db.prepare('UPDATE procedures SET slug = ?, data_json = ?, updated_at = ? WHERE id = ?').run(
+        updatedProc.slug,
+        JSON.stringify(updatedProc),
+        new Date().toISOString(),
+        'gplx-05'
+      );
+    }
+    db.prepare('INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?, ?)').run(
+      'procedures_gplx05_tt108_2026_12_24_v1',
+      '1'
+    );
+  }
+
+  // One-time migration: update gplx-06 to Thông tư 108/2026/TT-BCA content dated 24/12/2026
+  const gplx06Migrated = db
+    .prepare('SELECT value FROM app_secrets WHERE key = ?')
+    .get('procedures_gplx06_tt108_2026_12_24_v1') as { value: string } | undefined;
+  if (!gplx06Migrated) {
+    const freshGplx06 = INITIAL_PROCEDURES.find((p) => p.id === 'gplx-06');
+    const row = db
+      .prepare('SELECT data_json, is_hidden FROM procedures WHERE id = ?')
+      .get('gplx-06') as { data_json: string; is_hidden: number } | undefined;
+    if (freshGplx06 && row) {
+      const updatedProc: Procedure = {
+        ...freshGplx06,
+        isHidden: Boolean(row.is_hidden),
+      };
+      db.prepare('UPDATE procedures SET slug = ?, data_json = ?, updated_at = ? WHERE id = ?').run(
+        updatedProc.slug,
+        JSON.stringify(updatedProc),
+        new Date().toISOString(),
+        'gplx-06'
+      );
+    }
+    db.prepare('INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?, ?)').run(
+      'procedures_gplx06_tt108_2026_12_24_v1',
+      '1'
+    );
+  }
+
+  // One-time migration: update gplx-07 to Thông tư 108/2026/TT-BCA content dated 24/12/2026
+  const gplx07Migrated = db
+    .prepare('SELECT value FROM app_secrets WHERE key = ?')
+    .get('procedures_gplx07_tt108_2026_12_24_v1') as { value: string } | undefined;
+  if (!gplx07Migrated) {
+    const freshGplx07 = INITIAL_PROCEDURES.find((p) => p.id === 'gplx-07');
+    const row = db
+      .prepare('SELECT data_json, is_hidden FROM procedures WHERE id = ?')
+      .get('gplx-07') as { data_json: string; is_hidden: number } | undefined;
+    if (freshGplx07 && row) {
+      const updatedProc: Procedure = {
+        ...freshGplx07,
+        isHidden: Boolean(row.is_hidden),
+      };
+      db.prepare('UPDATE procedures SET slug = ?, data_json = ?, updated_at = ? WHERE id = ?').run(
+        updatedProc.slug,
+        JSON.stringify(updatedProc),
+        new Date().toISOString(),
+        'gplx-07'
+      );
+    }
+    db.prepare('INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?, ?)').run(
+      'procedures_gplx07_tt108_2026_12_24_v1',
+      '1'
+    );
+  }
 }
 
 seedInitialData();
+
+type PasscodeDirtyResource = 'portalConfig' | 'articles' | 'procedures' | 'legalDocs' | 'faqs';
+type PasscodeDirtyFlags = Record<PasscodeDirtyResource, boolean>;
+
+const DEFAULT_DIRTY_FLAGS: PasscodeDirtyFlags = {
+  portalConfig: false,
+  articles: false,
+  procedures: false,
+  legalDocs: false,
+  faqs: false,
+};
+
+function getPasscodeDirtyFlags(): PasscodeDirtyFlags {
+  try {
+    const row = db
+      .prepare('SELECT value FROM app_secrets WHERE key = ?')
+      .get('passcode_dirty_flags') as { value: string } | undefined;
+    if (!row?.value) return { ...DEFAULT_DIRTY_FLAGS };
+    const parsed = JSON.parse(row.value) as Partial<PasscodeDirtyFlags>;
+    return {
+      portalConfig: Boolean(parsed.portalConfig),
+      articles: Boolean(parsed.articles),
+      procedures: Boolean(parsed.procedures),
+      legalDocs: Boolean(parsed.legalDocs),
+      faqs: Boolean(parsed.faqs),
+    };
+  } catch {
+    return { ...DEFAULT_DIRTY_FLAGS };
+  }
+}
+
+function setPasscodeDirtyFlags(flags: PasscodeDirtyFlags): void {
+  db.prepare('INSERT OR REPLACE INTO app_secrets (key, value) VALUES (?, ?)').run(
+    'passcode_dirty_flags',
+    JSON.stringify(flags)
+  );
+}
+
+function markPasscodeDirtyIfNeeded(req: AuthRequest, resource: PasscodeDirtyResource): void {
+  if (req.authMethod !== 'passcode') return;
+  const current = getPasscodeDirtyFlags();
+  if (!current[resource]) {
+    current[resource] = true;
+    setPasscodeDirtyFlags(current);
+  }
+}
 
 // SSE Clients for real-time synchronization
 const sseClients = new Set<Response>();
@@ -582,7 +1102,141 @@ function mapArticleRow(row: ArticleRow): Article {
   };
 }
 
-// Multer configuration for real file uploads (images & PDF/DOCX/Office attachments)
+// Strict allowlist mapping extension -> allowed MIME types (prevents disguised HTML/SVG/JS uploads)
+const ALLOWED_IMAGE_EXT_TO_MIMES = new Map<string, Set<string>>([
+  ['.jpg', new Set(['image/jpeg', 'image/jpg'])],
+  ['.jpeg', new Set(['image/jpeg', 'image/jpg'])],
+  ['.png', new Set(['image/png'])],
+  ['.webp', new Set(['image/webp'])],
+  ['.gif', new Set(['image/gif'])],
+]);
+
+const ALLOWED_DOC_EXT_TO_MIMES = new Map<string, Set<string>>([
+  ['.pdf', new Set(['application/pdf'])],
+  ['.doc', new Set(['application/msword', 'application/octet-stream'])],
+  [
+    '.docx',
+    new Set([
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/zip',
+      'application/octet-stream',
+    ]),
+  ],
+  ['.xls', new Set(['application/vnd.ms-excel', 'application/octet-stream'])],
+  [
+    '.xlsx',
+    new Set([
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/zip',
+      'application/octet-stream',
+    ]),
+  ],
+  ['.ppt', new Set(['application/vnd.ms-powerpoint', 'application/octet-stream'])],
+  [
+    '.pptx',
+    new Set([
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'application/zip',
+      'application/octet-stream',
+    ]),
+  ],
+  ['.zip', new Set(['application/zip', 'application/x-zip-compressed'])],
+  ['.txt', new Set(['text/plain'])],
+]);
+
+const SAFE_SERVE_MIME_BY_EXT: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.zip': 'application/zip',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+const SAFE_INLINE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.pdf']);
+
+function resolveSafeUploadPath(storedFilename: string): string | null {
+  const baseName = path.basename(storedFilename || '');
+  if (!baseName || baseName !== storedFilename) return null;
+  const baseDir = path.resolve(UPLOAD_DIR);
+  const resolved = path.resolve(baseDir, baseName);
+  if (!resolved.startsWith(baseDir + path.sep)) return null;
+  return resolved;
+}
+
+function verifyFileMagicBytes(filePath: string, ext: string): boolean {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(64);
+    const bytesRead = fs.readSync(fd, buf, 0, 64, 0);
+    fs.closeSync(fd);
+    if (bytesRead === 0) return false;
+    const slice = buf.subarray(0, bytesRead);
+
+    if (ext === '.png') {
+      return (
+        bytesRead >= 8 &&
+        slice[0] === 0x89 &&
+        slice[1] === 0x50 &&
+        slice[2] === 0x4e &&
+        slice[3] === 0x47
+      );
+    }
+    if (ext === '.jpg' || ext === '.jpeg') {
+      return bytesRead >= 3 && slice[0] === 0xff && slice[1] === 0xd8 && slice[2] === 0xff;
+    }
+    if (ext === '.gif') {
+      const head = slice.subarray(0, 6).toString('ascii');
+      return head === 'GIF87a' || head === 'GIF89a';
+    }
+    if (ext === '.webp') {
+      return (
+        bytesRead >= 12 &&
+        slice.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        slice.subarray(8, 12).toString('ascii') === 'WEBP'
+      );
+    }
+    if (ext === '.pdf') {
+      return slice.subarray(0, 5).toString('ascii') === '%PDF-';
+    }
+    if (ext === '.docx' || ext === '.xlsx' || ext === '.pptx' || ext === '.zip') {
+      return bytesRead >= 4 && slice[0] === 0x50 && slice[1] === 0x4b;
+    }
+    if (ext === '.doc' || ext === '.xls' || ext === '.ppt') {
+      return (
+        bytesRead >= 8 &&
+        slice[0] === 0xd0 &&
+        slice[1] === 0xcf &&
+        slice[2] === 0x11 &&
+        slice[3] === 0xe0
+      );
+    }
+    if (ext === '.txt') {
+      const sample = slice.toString('utf8').toLowerCase();
+      if (
+        sample.includes('<script') ||
+        sample.includes('<!doctype html') ||
+        sample.includes('<html') ||
+        sample.includes('<svg')
+      ) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 const ALLOWED_IMAGE_MIME = new Set([
   'image/jpeg',
   'image/png',
@@ -591,38 +1245,16 @@ const ALLOWED_IMAGE_MIME = new Set([
   'image/jpg',
 ]);
 
-const ALLOWED_DOC_MIME = new Set([
-  'application/pdf',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/vnd.ms-excel',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'application/vnd.ms-powerpoint',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  'text/plain',
-  'application/zip',
-  'application/x-zip-compressed',
-]);
-
-const ALLOWED_DOC_EXT = new Set([
-  '.pdf',
-  '.doc',
-  '.docx',
-  '.xls',
-  '.xlsx',
-  '.ppt',
-  '.pptx',
-  '.txt',
-  '.zip',
-]);
-
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
     cb(null, UPLOAD_DIR);
   },
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const unique = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
+    const rawExt = path.extname(file.originalname).toLowerCase();
+    const safeExt = ALLOWED_IMAGE_EXT_TO_MIMES.has(rawExt) || ALLOWED_DOC_EXT_TO_MIMES.has(rawExt)
+      ? rawExt
+      : '';
+    const unique = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${safeExt}`;
     cb(null, unique);
   },
 });
@@ -635,12 +1267,19 @@ const uploadMiddleware = multer({
   },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    const isImage = ALLOWED_IMAGE_MIME.has(file.mimetype);
-    const isDoc = ALLOWED_DOC_MIME.has(file.mimetype) || ALLOWED_DOC_EXT.has(ext);
-    if (isImage || isDoc) {
+    const mime = (file.mimetype || '').toLowerCase();
+    const imageMimes = ALLOWED_IMAGE_EXT_TO_MIMES.get(ext);
+    const docMimes = ALLOWED_DOC_EXT_TO_MIMES.get(ext);
+    const isValidImage = Boolean(imageMimes && imageMimes.has(mime));
+    const isValidDoc = Boolean(docMimes && docMimes.has(mime));
+    if (isValidImage || isValidDoc) {
       cb(null, true);
     } else {
-      cb(new Error(`Định dạng tệp "${file.originalname}" không được hỗ trợ. Chỉ chấp nhận ảnh (JPG, PNG, WEBP, GIF) hoặc tài liệu (PDF, DOCX, XLSX, ZIP).`));
+      cb(
+        new Error(
+          'Định dạng tệp không được hỗ trợ. Chỉ chấp nhận ảnh (JPG, PNG, WEBP, GIF) hoặc tài liệu (PDF, DOC, DOCX, XLS, XLSX, PPT, PPTX, TXT, ZIP).'
+        )
+      );
     }
   },
 });
@@ -658,49 +1297,185 @@ interface AuthenticatedOfficer {
 
 interface AuthRequest extends Request {
   officer?: AuthenticatedOfficer;
+  authMethod?: 'passcode' | 'firebase';
 }
 
-// Auth Middleware (Live DB Check on EVERY request)
-function requireAuth(req: AuthRequest, res: Response, next: NextFunction): void {
+// Firebase ID Token verification (zero-dependency RS256 using Google SecureToken public x509 certs)
+let cachedFirebaseCerts: Record<string, string> = {};
+let cachedCertsExpiryMs = 0;
+
+function getConfiguredFirebaseProjectId(): string {
+  try {
+    const raw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: string };
+    return parsed.projectId || 'absolute-respect-cdw77';
+  } catch {
+    return 'absolute-respect-cdw77';
+  }
+}
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  if (Date.now() < cachedCertsExpiryMs && Object.keys(cachedFirebaseCerts).length > 0) {
+    return cachedFirebaseCerts;
+  }
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!resp.ok) {
+    throw new Error('Failed to fetch Firebase SecureToken certs');
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  cachedFirebaseCerts = certs;
+  cachedCertsExpiryMs = Date.now() + 1000 * 60 * 30;
+  return certs;
+}
+
+async function verifyFirebaseIdToken(
+  token: string
+): Promise<{ uid: string; email: string; name: string } | null> {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const [headerB64, payloadB64, sigB64] = parts;
+    const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      aud?: string;
+      iss?: string;
+      sub?: string;
+      exp?: number;
+      email?: string;
+      email_verified?: boolean;
+      name?: string;
+    };
+
+    const projectId = getConfiguredFirebaseProjectId();
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      header.alg !== 'RS256' ||
+      !header.kid ||
+      payload.aud !== projectId ||
+      payload.iss !== `https://securetoken.google.com/${projectId}` ||
+      !payload.sub ||
+      typeof payload.exp !== 'number' ||
+      payload.exp <= nowSec ||
+      payload.email_verified !== true ||
+      !payload.email
+    ) {
+      return null;
+    }
+
+    const certs = await getFirebasePublicCerts();
+    const pem = certs[header.kid];
+    if (!pem) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const sigBuf = Buffer.from(sigB64, 'base64url');
+    if (!verifier.verify(pem, sigBuf)) return null;
+
+    return {
+      uid: payload.sub,
+      email: payload.email,
+      name: payload.name || payload.email,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Auth Middleware (Supports both Passcode Bearer tokens and Firebase Google ID tokens)
+async function requireAuth(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!token) {
-    res.status(401).json({ error: 'Vui lòng đăng nhập bằng mã Passcode cán bộ.' });
+    res.status(401).json({ error: 'Vui lòng đăng nhập tài khoản quản trị.' });
     return;
   }
 
   const verified = verifyToken(token);
-  if (!verified) {
-    res.status(401).json({ error: 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.' });
+  if (verified) {
+    if (verified.uid === 'env-admin') {
+      if (!ENV_ADMIN_PASSCODE) {
+        res.status(401).json({ error: 'Phiên đăng nhập không còn hiệu lực. Vui lòng đăng nhập lại.' });
+        return;
+      }
+      req.authMethod = 'passcode';
+      req.officer = {
+        id: 'env-admin',
+        name: 'Quản trị viên Hệ thống',
+        rank: 'Cán bộ Quản trị',
+        role: 'admin',
+        roleLabel: getRoleLabel('admin'),
+        avatarText: 'QT',
+        status: 'active',
+      };
+      next();
+      return;
+    }
+
+    const account = db
+      .prepare('SELECT id, name, rank, role, status FROM passcode_accounts WHERE id = ?')
+      .get(verified.uid) as
+      | { id: string; name: string; rank: string; role: AdminRole; status: 'active' | 'revoked' }
+      | undefined;
+
+    if (!account) {
+      res.status(401).json({ error: 'Tài khoản Passcode không còn tồn tại trên hệ thống.' });
+      return;
+    }
+
+    if (account.status !== 'active') {
+      res.status(401).json({ error: 'Quyền truy cập của tài khoản Passcode này đã bị thu hồi.' });
+      return;
+    }
+
+    req.authMethod = 'passcode';
+    req.officer = {
+      id: account.id,
+      name: account.name,
+      rank: account.rank,
+      role: account.role,
+      roleLabel: getRoleLabel(account.role),
+      avatarText: getAvatarText(account.name),
+      status: account.status,
+    };
+    next();
     return;
   }
 
-  const account = db
-    .prepare('SELECT id, name, rank, role, status FROM passcode_accounts WHERE id = ?')
-    .get(verified.uid) as
-    | { id: string; name: string; rank: string; role: AdminRole; status: 'active' | 'revoked' }
-    | undefined;
+  const firebaseUser = await verifyFirebaseIdToken(token);
+  if (firebaseUser) {
+    const emailLower = firebaseUser.email.toLowerCase();
+    const isBootstrap = emailLower === BOOTSTRAP_ADMIN_EMAIL;
+    const isExtraAllowed = ALLOWED_EXTRA_ADMIN_EMAILS.has(emailLower);
 
-  if (!account) {
-    res.status(401).json({ error: 'Tài khoản Passcode không còn tồn tại trên hệ thống.' });
+    if (!isBootstrap && !isExtraAllowed) {
+      res.status(403).json({
+        error: 'Tài khoản Google này chưa được cấp quyền quản trị hệ thống.',
+      });
+      return;
+    }
+
+    const role: AdminRole = isBootstrap ? 'admin' : 'editor';
+    req.authMethod = 'firebase';
+    req.officer = {
+      id: firebaseUser.uid,
+      name: firebaseUser.name,
+      rank: role === 'admin' ? 'Quản trị viên hệ thống' : 'Cán bộ quản trị',
+      role,
+      roleLabel: getRoleLabel(role),
+      avatarText: getAvatarText(firebaseUser.name),
+      status: 'active',
+    };
+    next();
     return;
   }
 
-  if (account.status !== 'active') {
-    res.status(401).json({ error: 'Quyền truy cập của tài khoản Passcode này đã bị thu hồi.' });
-    return;
-  }
-
-  req.officer = {
-    id: account.id,
-    name: account.name,
-    rank: account.rank,
-    role: account.role,
-    roleLabel: getRoleLabel(account.role),
-    avatarText: getAvatarText(account.name),
-    status: account.status,
-  };
-  next();
+  res.status(401).json({ error: 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.' });
 }
 
 function requireRole(allowed: AdminRole[]) {
@@ -721,7 +1496,49 @@ function requireRole(allowed: AdminRole[]) {
 
 async function startServer(): Promise<void> {
   const app = express();
-  app.use(express.json({ limit: '5mb' }));
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '2mb' }));
+
+  // Baseline Security Headers (iframe-safe: omits X-Frame-Options)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
+  // Never cache authenticated admin/auth responses
+  app.use(['/api/admin', '/api/auth'], (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  const loginRateLimiter = createRateLimiter(
+    15 * 60 * 1000,
+    8,
+    'Quá nhiều lần thử đăng nhập. Vui lòng chờ 15 phút rồi thử lại.'
+  );
+  const setupRateLimiter = createRateLimiter(
+    15 * 60 * 1000,
+    5,
+    'Quá nhiều yêu cầu thiết lập quản trị. Vui lòng thử lại sau.'
+  );
+  const inquiryRateLimiter = createRateLimiter(
+    10 * 60 * 1000,
+    5,
+    'Bạn đã gửi quá nhiều câu hỏi trong thời gian ngắn. Vui lòng thử lại sau ít phút.'
+  );
+  const uploadRateLimiter = createRateLimiter(
+    10 * 60 * 1000,
+    30,
+    'Quá nhiều lượt tải tệp lên trong thời gian ngắn. Vui lòng thử lại sau.'
+  );
+  const sseIpCounts = new Map<string, number>();
 
   // Health Check (Verifies SQLite connection)
   app.get('/api/health', (_req, res) => {
@@ -734,8 +1551,15 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // SSE Real-time Sync Endpoint
+  // SSE Real-time Sync Endpoint (with concurrent connection caps)
   app.get('/api/events', (req, res) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const currentForIp = sseIpCounts.get(ip) || 0;
+    if (sseClients.size >= 200 || currentForIp >= 10) {
+      res.status(429).json({ error: 'Quá nhiều kết nối đồng bộ cùng lúc.' });
+      return;
+    }
+
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
@@ -743,6 +1567,7 @@ async function startServer(): Promise<void> {
 
     res.write(`data: ${JSON.stringify({ type: 'connected', timestamp: Date.now() })}\n\n`);
     sseClients.add(res);
+    sseIpCounts.set(ip, currentForIp + 1);
 
     const keepAlive = setInterval(() => {
       try {
@@ -756,6 +1581,9 @@ async function startServer(): Promise<void> {
     req.on('close', () => {
       clearInterval(keepAlive);
       sseClients.delete(res);
+      const nextCount = (sseIpCounts.get(ip) || 1) - 1;
+      if (nextCount <= 0) sseIpCounts.delete(ip);
+      else sseIpCounts.set(ip, nextCount);
     });
   });
 
@@ -769,7 +1597,7 @@ async function startServer(): Promise<void> {
         .prepare(
           `SELECT * FROM articles
            WHERE status = 'published'
-           ORDER BY is_pinned DESC, COALESCE(published_at, created_at) DESC`
+           ORDER BY COALESCE(published_at, created_at) DESC, is_pinned DESC`
         )
         .all() as ArticleRow[];
       res.json({ articles: rows.map(mapArticleRow) });
@@ -813,7 +1641,10 @@ async function startServer(): Promise<void> {
       const rows = db
         .prepare('SELECT data_json FROM legal_docs ORDER BY sort_order ASC')
         .all() as Array<{ data_json: string }>;
-      res.json({ legalDocs: rows.map((r) => JSON.parse(r.data_json)) });
+      const docs = rows
+        .map((r) => JSON.parse(r.data_json) as LegalDocument & { isPublic?: boolean })
+        .filter((d) => d.isPublic !== false);
+      res.json({ legalDocs: docs });
     } catch (err) {
       console.error('Error loading legal docs:', err);
       res.status(500).json({ error: 'Lỗi tải văn bản pháp luật từ cơ sở dữ liệu.' });
@@ -825,7 +1656,10 @@ async function startServer(): Promise<void> {
       const rows = db
         .prepare('SELECT data_json FROM faqs ORDER BY sort_order ASC')
         .all() as Array<{ data_json: string }>;
-      res.json({ faqs: rows.map((r) => JSON.parse(r.data_json)) });
+      const faqs = rows
+        .map((r) => JSON.parse(r.data_json) as FAQItem & { isPublic?: boolean })
+        .filter((f) => f.isPublic !== false);
+      res.json({ faqs });
     } catch (err) {
       console.error('Error loading FAQs:', err);
       res.status(500).json({ error: 'Lỗi tải câu hỏi thường gặp từ cơ sở dữ liệu.' });
@@ -845,27 +1679,111 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.get('/api/forms', (_req, res) => {
+  // Passcode-officer dirty override feed so Citizen Portal reflects Passcode edits live
+  // and Firebase Admin can flush dirty updates into Cloud Firestore upon login.
+  app.get('/api/passcode-overrides', (_req, res) => {
     try {
-      const rows = db
-        .prepare('SELECT data_json FROM admin_forms ORDER BY sort_order ASC')
-        .all() as Array<{ data_json: string }>;
-      res.json({ forms: rows.map((r) => JSON.parse(r.data_json)) });
+      const flags = getPasscodeDirtyFlags();
+      const response: {
+        flags: PasscodeDirtyFlags;
+        config?: PortalConfig;
+        articles?: Article[];
+        procedures?: Procedure[];
+        legalDocs?: LegalDocument[];
+        faqs?: FAQItem[];
+      } = { flags };
+
+      if (flags.portalConfig) {
+        const row = db
+          .prepare('SELECT data_json FROM portal_config WHERE id = ?')
+          .get('default') as { data_json: string } | undefined;
+        const parsed = row ? (JSON.parse(row.data_json) as Partial<PortalConfig>) : null;
+        response.config = mergePortalConfig(parsed);
+      }
+
+      if (flags.articles) {
+        const rows = db
+          .prepare(
+            `SELECT * FROM articles
+             WHERE status = 'published'
+             ORDER BY COALESCE(published_at, created_at) DESC, is_pinned DESC`
+          )
+          .all() as ArticleRow[];
+        response.articles = rows.map(mapArticleRow);
+      }
+
+      if (flags.procedures) {
+        const rows = db
+          .prepare('SELECT data_json, is_hidden FROM procedures WHERE is_hidden = 0 ORDER BY sort_order ASC')
+          .all() as Array<{ data_json: string; is_hidden: number }>;
+        response.procedures = rows.map((r) => ({ ...JSON.parse(r.data_json), isHidden: false }));
+      }
+
+      if (flags.legalDocs) {
+        const rows = db
+          .prepare('SELECT data_json FROM legal_docs ORDER BY sort_order ASC')
+          .all() as Array<{ data_json: string }>;
+        response.legalDocs = rows
+          .map((r) => JSON.parse(r.data_json) as LegalDocument & { isPublic?: boolean })
+          .filter((d) => d.isPublic !== false);
+      }
+
+      if (flags.faqs) {
+        const rows = db
+          .prepare('SELECT data_json FROM faqs ORDER BY sort_order ASC')
+          .all() as Array<{ data_json: string }>;
+        response.faqs = rows
+          .map((r) => JSON.parse(r.data_json) as FAQItem & { isPublic?: boolean })
+          .filter((f) => f.isPublic !== false);
+      }
+
+      res.json(response);
     } catch (err) {
-      console.error('Error loading forms:', err);
-      res.status(500).json({ error: 'Lỗi tải danh sách biểu mẫu hành chính.' });
+      console.error('Error loading passcode overrides:', err);
+      res.status(500).json({ error: 'Lỗi tải bản đồng bộ thay đổi.' });
     }
   });
 
-  app.post('/api/inquiries', (req, res) => {
+  app.post(
+    '/api/admin/passcode-overrides/clear',
+    requireAuth,
+    requireRole(['admin', 'editor']),
+    (req: AuthRequest, res) => {
+      try {
+        const keys = Array.isArray(req.body?.keys)
+          ? (req.body.keys as PasscodeDirtyResource[])
+          : null;
+        if (!keys || keys.length === 0) {
+          setPasscodeDirtyFlags({ ...DEFAULT_DIRTY_FLAGS });
+        } else {
+          const flags = getPasscodeDirtyFlags();
+          for (const k of keys) {
+            if (k in flags) flags[k] = false;
+          }
+          setPasscodeDirtyFlags(flags);
+        }
+        res.json({ ok: true });
+      } catch (err) {
+        console.error('Error clearing passcode overrides:', err);
+        res.status(500).json({ error: 'Không thể cập nhật trạng thái đồng bộ.' });
+      }
+    }
+  );
+
+  app.post('/api/inquiries', inquiryRateLimiter, (req, res) => {
     try {
       const { citizenName, citizenPhone, citizenEmail, question } = req.body || {};
-      if (!citizenName || !String(citizenName).trim() || !question || !String(question).trim()) {
-        res.status(400).json({ error: 'Vui lòng nhập đầy đủ họ tên và nội dung câu hỏi.' });
+      const cleanName = String(citizenName || '').trim().slice(0, 120);
+      const cleanPhone = String(citizenPhone || '').trim().slice(0, 30);
+      const cleanEmail = String(citizenEmail || '').trim().slice(0, 254);
+      const cleanQuestion = String(question || '').trim().slice(0, 2500);
+
+      if (cleanName.length < 2 || cleanQuestion.length < 5) {
+        res.status(400).json({ error: 'Vui lòng nhập đầy đủ họ tên và nội dung câu hỏi (tối thiểu 5 ký tự).' });
         return;
       }
-      const id = `inq-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-      const ticketCode = `CSGT-DN-${Math.floor(100000 + Math.random() * 900000)}`;
+      const id = `inq-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+      const ticketCode = `CSGT-DN-${crypto.randomInt(100000, 1000000)}`;
       const createdAt = new Date().toISOString();
 
       db.prepare(
@@ -874,10 +1792,10 @@ async function startServer(): Promise<void> {
       ).run(
         id,
         ticketCode,
-        String(citizenName).trim(),
-        String(citizenPhone || '').trim(),
-        String(citizenEmail || '').trim(),
-        String(question).trim(),
+        cleanName,
+        cleanPhone,
+        cleanEmail,
+        cleanQuestion,
         createdAt
       );
 
@@ -887,10 +1805,10 @@ async function startServer(): Promise<void> {
         inquiry: {
           id,
           ticketCode,
-          citizenName: String(citizenName).trim(),
-          citizenPhone: String(citizenPhone || '').trim(),
-          citizenEmail: String(citizenEmail || '').trim(),
-          question: String(question).trim(),
+          citizenName: cleanName,
+          citizenPhone: cleanPhone,
+          citizenEmail: cleanEmail,
+          question: cleanQuestion,
           answer: null,
           status: 'pending',
           createdAt,
@@ -902,12 +1820,18 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Public Uploaded File Streaming & Download
+  // Public Uploaded File Streaming & Download (Strict path confinement & safe MIME headers)
   app.get('/api/files/:id', (req, res) => {
     try {
+      const fileId = String(req.params.id || '');
+      if (!/^[a-zA-Z0-9_\-]{1,128}$/.test(fileId)) {
+        res.status(400).json({ error: 'Mã tệp không hợp lệ.' });
+        return;
+      }
+
       const fileRecord = db
         .prepare('SELECT * FROM uploaded_files WHERE id = ?')
-        .get(req.params.id) as
+        .get(fileId) as
         | {
             id: string;
             original_name: string;
@@ -923,25 +1847,25 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const fullPath = path.join(UPLOAD_DIR, fileRecord.stored_filename);
-      if (!fs.existsSync(fullPath)) {
+      const fullPath = resolveSafeUploadPath(fileRecord.stored_filename);
+      if (!fullPath || !fs.existsSync(fullPath)) {
         res.status(404).json({ error: 'Tệp tin vật lý không tồn tại trên máy chủ.' });
         return;
       }
 
-      res.setHeader('Content-Type', fileRecord.mime_type || 'application/octet-stream');
-      const encodedName = encodeURIComponent(fileRecord.original_name);
-      if (req.query.download === '1') {
-        res.setHeader(
-          'Content-Disposition',
-          `attachment; filename*=UTF-8''${encodedName}`
-        );
-      } else {
-        res.setHeader(
-          'Content-Disposition',
-          `inline; filename*=UTF-8''${encodedName}`
-        );
-      }
+      const ext = path.extname(fileRecord.stored_filename).toLowerCase();
+      const safeMime = SAFE_SERVE_MIME_BY_EXT[ext] || 'application/octet-stream';
+      const allowInline = SAFE_INLINE_EXTS.has(ext) && req.query.download !== '1';
+      const safeName = (fileRecord.original_name || 'attachment').replace(/[\r\n\0]/g, '');
+      const encodedName = encodeURIComponent(safeName);
+
+      res.setHeader('Content-Type', safeMime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.setHeader(
+        'Content-Disposition',
+        `${allowInline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodedName}`
+      );
       res.sendFile(fullPath);
     } catch (err) {
       console.error('Error serving uploaded file:', err);
@@ -950,14 +1874,99 @@ async function startServer(): Promise<void> {
   });
 
   // =========================================================================
-  // PASSCODE AUTHENTICATION ROUTES
+  // PASSCODE AUTHENTICATION ROUTES (With first-run setup & rate limiting)
   // =========================================================================
 
-  app.post('/api/auth/passcode-login', (req, res) => {
+  app.get('/api/auth/setup-status', (_req, res) => {
+    res.json({ needsSetup: needsAdminPasscodeSetup() });
+  });
+
+  app.post('/api/auth/setup-admin', setupRateLimiter, (req, res) => {
+    try {
+      const name = String(req.body?.name || '').trim().slice(0, 120);
+      const rank = String(req.body?.rank || '').trim().slice(0, 100);
+      const passcode = String(req.body?.passcode || '').trim();
+
+      if (!name || !rank || passcode.length < 8 || passcode.length > 128) {
+        res.status(400).json({
+          error: 'Vui lòng nhập Họ tên, Cấp bậc và mã Passcode mới từ 8 đến 128 ký tự.',
+        });
+        return;
+      }
+
+      const setupTx = db.transaction(() => {
+        if (!needsAdminPasscodeSetup()) {
+          return null;
+        }
+        const id = `acc-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+        const { hash, salt } = hashPasscode(passcode);
+        const createdAt = new Date().toISOString();
+        const hint = maskPasscodeHint(passcode);
+        db.prepare(`
+          INSERT INTO passcode_accounts (id, name, rank, role, passcode_hash, passcode_salt, passcode_hint, status, created_at, last_login_at)
+          VALUES (?, ?, ?, 'admin', ?, ?, ?, 'active', ?, ?)
+        `).run(id, name, rank, hash, salt, hint, createdAt, createdAt);
+        writeAuditLog(
+          `${rank} ${name}`,
+          'Thiết lập Quản trị viên Passcode lần đầu',
+          `${rank} ${name}`,
+          'Đã khóa cổng khởi tạo sau khi thiết lập tài khoản Quản trị viên đầu tiên'
+        );
+        return { id, name, rank };
+      });
+
+      const created = setupTx.immediate();
+      if (!created) {
+        res.status(409).json({
+          error: 'Hệ thống đã có tài khoản Quản trị viên. Không thể khởi tạo lại qua biểu mẫu này.',
+        });
+        return;
+      }
+
+      const token = signToken(created.id);
+      const user: AuthenticatedOfficer = {
+        id: created.id,
+        name: created.name,
+        rank: created.rank,
+        role: 'admin',
+        roleLabel: getRoleLabel('admin'),
+        avatarText: getAvatarText(created.name),
+        status: 'active',
+      };
+      res.status(201).json({ token, user });
+    } catch (err) {
+      console.error('First-run admin setup error:', err);
+      res.status(500).json({ error: 'Không thể thiết lập tài khoản Quản trị viên lúc này.' });
+    }
+  });
+
+  app.post('/api/auth/passcode-login', loginRateLimiter, (req, res) => {
     try {
       const passcode = String(req.body?.passcode || '').trim();
-      if (!passcode) {
-        res.status(400).json({ error: 'Vui lòng nhập mã Passcode cán bộ.' });
+      if (!passcode || passcode.length > 128) {
+        res.status(400).json({ error: 'Vui lòng nhập mã Passcode cán bộ hợp lệ.' });
+        return;
+      }
+
+      // Optional server-side environment secret override (ADMIN_PASSCODE)
+      if (ENV_ADMIN_PASSCODE && timingSafeStringEqual(passcode, ENV_ADMIN_PASSCODE)) {
+        const token = signToken('env-admin');
+        const user: AuthenticatedOfficer = {
+          id: 'env-admin',
+          name: 'Quản trị viên Hệ thống',
+          rank: 'Cán bộ Quản trị',
+          role: 'admin',
+          roleLabel: getRoleLabel('admin'),
+          avatarText: 'QT',
+          status: 'active',
+        };
+        writeAuditLog(
+          `${user.rank} ${user.name}`,
+          'Đăng nhập bằng Passcode máy chủ',
+          `Quyền: ${user.roleLabel}`,
+          'Xác thực thành công qua cổng /admin'
+        );
+        res.json({ token, user });
         return;
       }
 
@@ -1039,11 +2048,12 @@ async function startServer(): Promise<void> {
   // ADMIN PROTECTED ROUTES (Multi-image/PDF upload, Articles, Procedures, RBAC)
   // =========================================================================
 
-  // Multi-file Upload (Images & PDF/Documents)
+  // Multi-file Upload (Images & PDF/Documents with magic-byte verification)
   app.post(
     '/api/admin/upload',
     requireAuth,
     requireRole(['admin', 'editor']),
+    uploadRateLimiter,
     (req: AuthRequest, res: Response) => {
       uploadMiddleware.array('files', 20)(req, res, (err: unknown) => {
         if (err) {
@@ -1056,7 +2066,7 @@ async function startServer(): Promise<void> {
               res.status(400).json({ error: 'Chỉ được tải lên tối đa 20 tệp tin cùng lúc.' });
               return;
             }
-            res.status(400).json({ error: `Lỗi tải tệp: ${err.message}` });
+            res.status(400).json({ error: 'Tệp tin tải lên không hợp lệ.' });
             return;
           }
           res.status(400).json({
@@ -1071,6 +2081,25 @@ async function startServer(): Promise<void> {
           return;
         }
 
+        // Validate real file headers (magic bytes) before registering in DB
+        for (const f of files) {
+          const ext = path.extname(f.filename).toLowerCase();
+          const ok = verifyFileMagicBytes(f.path, ext);
+          if (!ok) {
+            for (const cleanupFile of files) {
+              try {
+                if (fs.existsSync(cleanupFile.path)) fs.unlinkSync(cleanupFile.path);
+              } catch {
+                // ignore cleanup errors
+              }
+            }
+            res.status(400).json({
+              error: 'Nội dung tệp không khớp với định dạng khai báo và đã bị từ chối vì lý do an toàn.',
+            });
+            return;
+          }
+        }
+
         try {
           const createdAt = new Date().toISOString();
           const insertFile = db.prepare(`
@@ -1080,17 +2109,21 @@ async function startServer(): Promise<void> {
 
           const uploaded: UploadedFileMeta[] = [];
           for (const f of files) {
-            // Decode UTF-8 original filename cleanly from Latin1 Multer header
-            const decodedName = Buffer.from(f.originalname, 'latin1').toString('utf8');
-            const isImage = ALLOWED_IMAGE_MIME.has(f.mimetype);
-            const id = `file-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+            const decodedName = Buffer.from(f.originalname, 'latin1')
+              .toString('utf8')
+              .replace(/[\r\n\0]/g, '')
+              .slice(0, 180);
+            const ext = path.extname(f.filename).toLowerCase();
+            const safeMime = SAFE_SERVE_MIME_BY_EXT[ext] || 'application/octet-stream';
+            const isImage = ALLOWED_IMAGE_MIME.has(safeMime);
+            const id = `file-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
             const kind = isImage ? 'image' : 'document';
 
-            insertFile.run(id, decodedName, f.filename, f.mimetype, f.size, kind, createdAt);
+            insertFile.run(id, decodedName, f.filename, safeMime, f.size, kind, createdAt);
             uploaded.push({
               id,
               originalName: decodedName,
-              mimeType: f.mimetype,
+              mimeType: safeMime,
               size: f.size,
               kind,
               url: `/api/files/${id}`,
@@ -1104,7 +2137,7 @@ async function startServer(): Promise<void> {
               `${req.officer.rank} ${req.officer.name}`,
               'Tải lên tệp đính kèm',
               `${uploaded.length} tệp tin`,
-              uploaded.map((u) => u.originalName).join(', ')
+              uploaded.map((u) => u.originalName).join(', ').slice(0, 900)
             );
           }
 
@@ -1165,8 +2198,8 @@ async function startServer(): Promise<void> {
           res.status(404).json({ error: 'Không tìm thấy tệp tin cần xóa.' });
           return;
         }
-        const filePath = path.join(UPLOAD_DIR, row.stored_filename);
-        if (fs.existsSync(filePath)) {
+        const filePath = resolveSafeUploadPath(row.stored_filename);
+        if (filePath && fs.existsSync(filePath)) {
           try {
             fs.unlinkSync(filePath);
           } catch {
@@ -1223,8 +2256,8 @@ async function startServer(): Promise<void> {
           String(excerpt || '').trim() ||
           (cleanContent.length > 160 ? cleanContent.slice(0, 160) + '...' : cleanContent);
 
-        const safeImages: UploadedFileMeta[] = Array.isArray(images) ? images : [];
-        const safeAttachments: UploadedFileMeta[] = Array.isArray(attachments) ? attachments : [];
+        const safeImages = sanitizeFileMetaArray(images);
+        const safeAttachments = sanitizeFileMetaArray(attachments);
         const publishedAt = safeStatus === 'published' ? nowIso : null;
 
         db.prepare(`
@@ -1254,6 +2287,7 @@ async function startServer(): Promise<void> {
           `Ảnh: ${safeImages.length}, Tệp đính kèm: ${safeAttachments.length}`
         );
 
+        markPasscodeDirtyIfNeeded(req, 'articles');
         broadcastSync('articles');
         const created = db.prepare('SELECT * FROM articles WHERE id = ?').get(id) as ArticleRow;
         res.status(201).json({ article: mapArticleRow(created) });
@@ -1294,8 +2328,8 @@ async function startServer(): Promise<void> {
           String(excerpt || '').trim() ||
           (cleanContent.length > 160 ? cleanContent.slice(0, 160) + '...' : cleanContent);
 
-        const safeImages: UploadedFileMeta[] = Array.isArray(images) ? images : [];
-        const safeAttachments: UploadedFileMeta[] = Array.isArray(attachments) ? attachments : [];
+        const safeImages = sanitizeFileMetaArray(images);
+        const safeAttachments = sanitizeFileMetaArray(attachments);
         const publishedAt =
           safeStatus === 'published' ? existing.published_at || nowIso : null;
 
@@ -1325,6 +2359,7 @@ async function startServer(): Promise<void> {
           `Trạng thái: ${safeStatus === 'published' ? 'Công khai' : 'Bản nháp'}`
         );
 
+        markPasscodeDirtyIfNeeded(req, 'articles');
         broadcastSync('articles');
         const updated = db
           .prepare('SELECT * FROM articles WHERE id = ?')
@@ -1361,6 +2396,7 @@ async function startServer(): Promise<void> {
           'Đã xóa khỏi cơ sở dữ liệu công khai và quản trị'
         );
 
+        markPasscodeDirtyIfNeeded(req, 'articles');
         broadcastSync('articles');
         res.json({ ok: true, id: req.params.id });
       } catch (err) {
@@ -1405,6 +2441,7 @@ async function startServer(): Promise<void> {
           slug,
           code: proc.code?.trim() || '',
           processingTime: proc.processingTime?.trim() || '',
+          onlineServiceUrl: sanitizeSafeUrlServer(proc.onlineServiceUrl),
           importantNotes: Array.isArray(proc.importantNotes) ? proc.importantNotes : [],
           extraSections: Array.isArray(proc.extraSections) ? proc.extraSections : [],
           lastUpdated: proc.lastUpdated?.trim() || new Date().toLocaleDateString('vi-VN'),
@@ -1420,6 +2457,7 @@ async function startServer(): Promise<void> {
           cleanProc.title,
           `Nhóm: ${cleanProc.categoryLabel}`
         );
+        markPasscodeDirtyIfNeeded(req, 'procedures');
         broadcastSync('procedures');
         res.status(201).json({ procedure: cleanProc });
       } catch (err) {
@@ -1453,6 +2491,7 @@ async function startServer(): Promise<void> {
           id: req.params.id,
           code: incoming.code?.trim() || existingProc.code || '',
           processingTime: incoming.processingTime ?? existingProc.processingTime ?? '',
+          onlineServiceUrl: sanitizeSafeUrlServer(incoming.onlineServiceUrl),
           importantNotes: Array.isArray(incoming.importantNotes)
             ? incoming.importantNotes
             : existingProc.importantNotes || [],
@@ -1473,6 +2512,7 @@ async function startServer(): Promise<void> {
           cleanProc.title,
           `Lệ phí: ${cleanProc.fee?.amount || '115.000 VNĐ'}`
         );
+        markPasscodeDirtyIfNeeded(req, 'procedures');
         broadcastSync('procedures');
         res.json({ procedure: cleanProc });
       } catch (err) {
@@ -1510,6 +2550,7 @@ async function startServer(): Promise<void> {
           proc.title,
           nextHidden ? 'Chuyển sang trạng thái ẩn' : 'Công khai cho người dân'
         );
+        markPasscodeDirtyIfNeeded(req, 'procedures');
         broadcastSync('procedures');
         res.json({ procedure: proc });
       } catch (err) {
@@ -1540,6 +2581,7 @@ async function startServer(): Promise<void> {
           proc.title,
           `Đã xóa thủ tục mã ${proc.code}`
         );
+        markPasscodeDirtyIfNeeded(req, 'procedures');
         broadcastSync('procedures');
         res.json({ ok: true });
       } catch (err) {
@@ -1578,6 +2620,7 @@ async function startServer(): Promise<void> {
         const cleanDoc: LegalDocument = {
           ...doc,
           id,
+          pdfUrl: doc.pdfUrl ? sanitizeSafeUrlServer(doc.pdfUrl) : undefined,
           contentHighlights: Array.isArray(doc.contentHighlights) ? doc.contentHighlights : [],
         };
         db.prepare('INSERT INTO legal_docs (id, sort_order, data_json, updated_at) VALUES (?, ?, ?, ?)').run(
@@ -1592,6 +2635,7 @@ async function startServer(): Promise<void> {
           cleanDoc.number,
           cleanDoc.title
         );
+        markPasscodeDirtyIfNeeded(req, 'legalDocs');
         broadcastSync('legal_docs');
         res.status(201).json({ legalDoc: cleanDoc });
       } catch (err) {
@@ -1628,6 +2672,12 @@ async function startServer(): Promise<void> {
           title: incoming.title.trim(),
           issuer: incoming.issuer?.trim() || existing.issuer || 'Bộ Công an',
           summary: incoming.summary?.trim() || existing.summary,
+          pdfUrl:
+            incoming.pdfUrl !== undefined
+              ? incoming.pdfUrl
+                ? sanitizeSafeUrlServer(incoming.pdfUrl)
+                : undefined
+              : existing.pdfUrl,
           contentHighlights: Array.isArray(incoming.contentHighlights)
             ? incoming.contentHighlights
             : existing.contentHighlights,
@@ -1643,6 +2693,7 @@ async function startServer(): Promise<void> {
           updatedDoc.number,
           updatedDoc.title
         );
+        markPasscodeDirtyIfNeeded(req, 'legalDocs');
         broadcastSync('legal_docs');
         res.json({ legalDoc: updatedDoc });
       } catch (err) {
@@ -1678,6 +2729,7 @@ async function startServer(): Promise<void> {
           doc.number,
           `Trạng thái mới: ${doc.status}`
         );
+        markPasscodeDirtyIfNeeded(req, 'legalDocs');
         broadcastSync('legal_docs');
         res.json({ legalDoc: doc });
       } catch (err) {
@@ -1708,6 +2760,7 @@ async function startServer(): Promise<void> {
           doc.number,
           doc.title
         );
+        markPasscodeDirtyIfNeeded(req, 'legalDocs');
         broadcastSync('legal_docs');
         res.json({ ok: true });
       } catch (err) {
@@ -1762,6 +2815,7 @@ async function startServer(): Promise<void> {
           cleanFaq.question,
           `Chuyên mục: ${cleanFaq.category}`
         );
+        markPasscodeDirtyIfNeeded(req, 'faqs');
         broadcastSync('faqs');
         res.status(201).json({ faq: cleanFaq });
       } catch (err) {
@@ -1807,6 +2861,7 @@ async function startServer(): Promise<void> {
           updatedFaq.question,
           `Chuyên mục: ${updatedFaq.category}`
         );
+        markPasscodeDirtyIfNeeded(req, 'faqs');
         broadcastSync('faqs');
         res.json({ faq: updatedFaq });
       } catch (err) {
@@ -1837,6 +2892,7 @@ async function startServer(): Promise<void> {
           faq.question,
           'Đã xóa khỏi danh mục Hỏi đáp'
         );
+        markPasscodeDirtyIfNeeded(req, 'faqs');
         broadcastSync('faqs');
         res.json({ ok: true });
       } catch (err) {
@@ -1914,6 +2970,7 @@ async function startServer(): Promise<void> {
           sectionLabel || 'Toàn bộ cấu hình cổng',
           'Đã lưu và đồng bộ trực tiếp lên trang công khai'
         );
+        markPasscodeDirtyIfNeeded(req, 'portalConfig');
         broadcastSync('portal_config');
         res.json({ config: merged });
       } catch (err) {
@@ -1971,6 +3028,7 @@ async function startServer(): Promise<void> {
           section ? sectionNames[section] : 'Toàn bộ Cổng người dân',
           'Đã khôi phục về thiết lập chuẩn ban đầu'
         );
+        markPasscodeDirtyIfNeeded(req, 'portalConfig');
         broadcastSync('portal_config');
         res.json({ config: nextConfig });
       } catch (err) {
@@ -1980,145 +3038,8 @@ async function startServer(): Promise<void> {
     }
   );
 
-  app.get('/api/admin/forms', requireAuth, (_req, res) => {
-    try {
-      const rows = db
-        .prepare('SELECT data_json FROM admin_forms ORDER BY sort_order ASC')
-        .all() as Array<{ data_json: string }>;
-      res.json({ forms: rows.map((r) => JSON.parse(r.data_json)) });
-    } catch (err) {
-      console.error('Error loading admin forms:', err);
-      res.status(500).json({ error: 'Lỗi tải danh sách biểu mẫu.' });
-    }
-  });
-
-  app.post(
-    '/api/admin/forms',
-    requireAuth,
-    requireRole(['admin', 'editor']),
-    (req: AuthRequest, res) => {
-      try {
-        const incoming = req.body as Partial<ProcedureForm>;
-        if (!incoming?.name?.trim() || !incoming?.code?.trim()) {
-          res.status(400).json({ error: 'Mã biểu mẫu và tên biểu mẫu là bắt buộc.' });
-          return;
-        }
-        const id = incoming.id || `form-${Date.now()}`;
-        const maxOrder = (
-          db.prepare('SELECT COALESCE(MAX(sort_order), 0) as m FROM admin_forms').get() as { m: number }
-        ).m;
-        const cleanForm: ProcedureForm = {
-          id,
-          code: incoming.code.trim(),
-          name: incoming.name.trim(),
-          description: incoming.description?.trim() || '',
-          type: incoming.type === 'PDF' ? 'PDF' : 'DOCX',
-          samplePreviewText: incoming.samplePreviewText || '',
-          attachmentFileId: incoming.attachmentFileId || undefined,
-          downloadName: incoming.downloadName || undefined,
-        };
-        db.prepare('INSERT INTO admin_forms (id, sort_order, data_json, updated_at) VALUES (?, ?, ?, ?)').run(
-          id,
-          maxOrder + 1,
-          JSON.stringify(cleanForm),
-          new Date().toISOString()
-        );
-        writeAuditLog(
-          `${req.officer!.rank} ${req.officer!.name}`,
-          'Thêm biểu mẫu hành chính',
-          cleanForm.code,
-          cleanForm.name
-        );
-        broadcastSync('forms');
-        res.status(201).json({ form: cleanForm });
-      } catch (err) {
-        console.error('Error creating form:', err);
-        res.status(500).json({ error: 'Không thể thêm biểu mẫu mới.' });
-      }
-    }
-  );
-
-  app.put(
-    '/api/admin/forms/:id',
-    requireAuth,
-    requireRole(['admin', 'editor']),
-    (req: AuthRequest, res) => {
-      try {
-        const row = db
-          .prepare('SELECT data_json FROM admin_forms WHERE id = ?')
-          .get(req.params.id) as { data_json: string } | undefined;
-        if (!row) {
-          res.status(404).json({ error: 'Không tìm thấy biểu mẫu.' });
-          return;
-        }
-        const existing = JSON.parse(row.data_json) as ProcedureForm;
-        const incoming = req.body as Partial<ProcedureForm>;
-        if (!incoming?.name?.trim() || !incoming?.code?.trim()) {
-          res.status(400).json({ error: 'Mã biểu mẫu và tên biểu mẫu không được để trống.' });
-          return;
-        }
-        const updatedForm: ProcedureForm = {
-          ...existing,
-          ...incoming,
-          id: req.params.id,
-          code: incoming.code.trim(),
-          name: incoming.name.trim(),
-          description: incoming.description?.trim() || '',
-          type: incoming.type === 'PDF' ? 'PDF' : 'DOCX',
-          samplePreviewText: incoming.samplePreviewText ?? existing.samplePreviewText ?? '',
-        };
-        db.prepare('UPDATE admin_forms SET data_json = ?, updated_at = ? WHERE id = ?').run(
-          JSON.stringify(updatedForm),
-          new Date().toISOString(),
-          req.params.id
-        );
-        writeAuditLog(
-          `${req.officer!.rank} ${req.officer!.name}`,
-          'Cập nhật biểu mẫu hành chính',
-          updatedForm.code,
-          updatedForm.name
-        );
-        broadcastSync('forms');
-        res.json({ form: updatedForm });
-      } catch (err) {
-        console.error('Error updating form:', err);
-        res.status(500).json({ error: 'Không thể cập nhật biểu mẫu.' });
-      }
-    }
-  );
-
-  app.delete(
-    '/api/admin/forms/:id',
-    requireAuth,
-    requireRole(['admin']),
-    (req: AuthRequest, res) => {
-      try {
-        const row = db
-          .prepare('SELECT data_json FROM admin_forms WHERE id = ?')
-          .get(req.params.id) as { data_json: string } | undefined;
-        if (!row) {
-          res.status(404).json({ error: 'Không tìm thấy biểu mẫu.' });
-          return;
-        }
-        const form = JSON.parse(row.data_json) as ProcedureForm;
-        db.prepare('DELETE FROM admin_forms WHERE id = ?').run(req.params.id);
-        writeAuditLog(
-          `${req.officer!.rank} ${req.officer!.name}`,
-          'Xóa biểu mẫu hành chính',
-          form.code,
-          form.name
-        );
-        broadcastSync('forms');
-        res.json({ ok: true });
-      } catch (err) {
-        console.error('Error deleting form:', err);
-        res.status(500).json({ error: 'Không thể xóa biểu mẫu.' });
-      }
-    }
-  );
-
-  // Admin Citizen Inquiries
-  app.get('/api/admin/inquiries', requireAuth, (_req, res) => {
+  // Admin Citizen Inquiries (PII protected: Admin & Editor only)
+  app.get('/api/admin/inquiries', requireAuth, requireRole(['admin', 'editor']), (_req, res) => {
     try {
       const rows = db
         .prepare('SELECT * FROM citizen_inquiries ORDER BY created_at DESC')
@@ -2190,6 +3111,7 @@ async function startServer(): Promise<void> {
             JSON.stringify(newFaq),
             new Date().toISOString()
           );
+          markPasscodeDirtyIfNeeded(req, 'faqs');
           broadcastSync('faqs');
         }
 
@@ -2251,15 +3173,15 @@ async function startServer(): Promise<void> {
   app.post('/api/admin/passcodes', requireAuth, requireRole(['admin']), (req: AuthRequest, res) => {
     try {
       const { name, rank, role, passcode } = req.body || {};
-      const cleanName = String(name || '').trim();
-      const cleanRank = String(rank || '').trim();
+      const cleanName = String(name || '').trim().slice(0, 120);
+      const cleanRank = String(rank || '').trim().slice(0, 100);
       const cleanPasscode = String(passcode || '').trim();
       const cleanRole: AdminRole =
         role === 'admin' || role === 'editor' || role === 'viewer' ? role : 'editor';
 
-      if (!cleanName || !cleanRank || cleanPasscode.length < 6) {
+      if (!cleanName || !cleanRank || cleanPasscode.length < 8 || cleanPasscode.length > 128) {
         res.status(400).json({
-          error: 'Vui lòng nhập đầy đủ Họ tên, Cấp bậc và Passcode tối thiểu 6 ký tự.',
+          error: 'Vui lòng nhập đầy đủ Họ tên, Cấp bậc và Passcode tối thiểu 8 ký tự (tối đa 128).',
         });
         return;
       }
@@ -2379,8 +3301,8 @@ async function startServer(): Promise<void> {
 
         if (newPasscode && String(newPasscode).trim()) {
           const cleanCode = String(newPasscode).trim();
-          if (cleanCode.length < 6) {
-            res.status(400).json({ error: 'Passcode mới phải có tối thiểu 6 ký tự.' });
+          if (cleanCode.length < 8 || cleanCode.length > 128) {
+            res.status(400).json({ error: 'Passcode mới phải từ 8 đến 128 ký tự.' });
             return;
           }
           const others = db
@@ -2469,8 +3391,8 @@ async function startServer(): Promise<void> {
     }
   );
 
-  // Admin Audit Logs & Reset Defaults
-  app.get('/api/admin/audit-logs', requireAuth, (_req, res) => {
+  // Admin Audit Logs & Reset Defaults (Strictly Admin Role Only)
+  app.get('/api/admin/audit-logs', requireAuth, requireRole(['admin']), (_req, res) => {
     try {
       const logs = db
         .prepare('SELECT id, timestamp, user_name as userName, action, target, details FROM audit_logs ORDER BY rowid DESC LIMIT 200')
@@ -2513,23 +3435,24 @@ async function startServer(): Promise<void> {
           INITIAL_FAQS.forEach((f, idx) => {
             insertFaq.run(f.id, idx, JSON.stringify(f), now);
           });
-
-          db.prepare('DELETE FROM admin_forms').run();
-          const insertForm = db.prepare(
-            'INSERT INTO admin_forms (id, sort_order, data_json, updated_at) VALUES (?, ?, ?, ?)'
-          );
-          OFFICIAL_ADMIN_FORMS.forEach((f, idx) => {
-            insertForm.run(f.id, idx, JSON.stringify(f), now);
-          });
         });
         resetTx();
 
         writeAuditLog(
           `${req.officer!.rank} ${req.officer!.name}`,
           'Khôi phục dữ liệu chuẩn',
-          'Thủ tục, Văn bản pháp luật, Biểu mẫu & Hỏi đáp',
+          'Thủ tục, Văn bản pháp luật & Hỏi đáp',
           'Đã đồng bộ lại bộ dữ liệu chuẩn của Bộ Công an'
         );
+        if (req.authMethod === 'passcode') {
+          setPasscodeDirtyFlags({
+            portalConfig: false,
+            articles: false,
+            procedures: true,
+            legalDocs: true,
+            faqs: true,
+          });
+        }
         broadcastSync('all');
         res.json({ ok: true });
       } catch (err) {
@@ -2616,11 +3539,11 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
     });
   }
 
-  // Global Express Error Handler
+  // Global Express Error Handler (Never leaks internal stack/error details to clients)
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     console.error('Unhandled Express error:', err);
     res.status(500).json({
-      error: err instanceof Error ? err.message : 'Lỗi máy chủ không xác định.',
+      error: 'Đã xảy ra lỗi máy chủ. Vui lòng thử lại sau.',
     });
   });
 

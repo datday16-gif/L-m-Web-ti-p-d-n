@@ -1,0 +1,230 @@
+{
+  "entities": {
+    "AdminUserRecord": {
+      "title": "AdminUserRecord",
+      "description": "Authorized portal administrator mapped by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "editor", "viewer"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "name", "role", "createdAt"]
+    },
+    "OfficerRecord": {
+      "title": "OfficerRecord",
+      "description": "Officer account and role permission configuration managed in Admin Portal.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "rank": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["admin", "editor", "viewer"] },
+        "roleLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "passcodeHint": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "lastLoginAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "rank", "role", "roleLabel", "status", "createdAt", "updatedAt"]
+    },
+    "PortalConfigDocument": {
+      "title": "PortalConfigDocument",
+      "description": "Structured portal appearance, hotline, branch addresses, wizard rules, and navigation copy.",
+      "type": "object",
+      "properties": {
+        "header": { "type": "object" },
+        "banner": { "type": "object" },
+        "home": { "type": "object" },
+        "pageBanners": { "type": "object" },
+        "proceduresSection": { "type": "object" },
+        "wizard": { "type": "object" },
+        "extraPages": { "type": "object" },
+        "contact": { "type": "object" },
+        "footer": { "type": "object" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["header", "banner", "home", "pageBanners", "proceduresSection", "wizard", "extraPages", "contact", "footer", "updatedByUid", "updatedAt"]
+    },
+    "ProcedureDocument": {
+      "title": "ProcedureDocument",
+      "description": "Driver license administrative procedure guide synchronized with Circular 108/2026/TT-BCA (no forms).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 160, "pattern": "^[a-z0-9\\-]+$" },
+        "code": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 250 },
+        "shortDescription": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "category": { "type": "string", "enum": ["cap-moi", "doi-gplx", "cap-lai", "phuc-hoi-diem", "qua-han", "quoc-te"] },
+        "categoryLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetAudience": { "type": "array" },
+        "conditions": { "type": "array" },
+        "dossier": { "type": "array" },
+        "dossierCount": { "type": "string", "maxLength": 120 },
+        "executionMethod": { "type": "object" },
+        "receptionPlace": { "type": "array" },
+        "steps": { "type": "array" },
+        "processingTime": { "type": "string", "maxLength": 200 },
+        "fee": { "type": "object" },
+        "result": { "type": "string", "maxLength": 500 },
+        "legalBases": { "type": "array" },
+        "forms": { "type": "array" },
+        "faqs": { "type": "array" },
+        "onlineServiceUrl": { "type": "string", "maxLength": 500 },
+        "isOfficial": { "type": "boolean" },
+        "lastUpdated": { "type": "string", "maxLength": 40 },
+        "isHidden": { "type": "boolean" },
+        "statusBadge": { "type": "string", "maxLength": 120 },
+        "importantNotes": { "type": "array" },
+        "extraSections": { "type": "array" },
+        "sortOrder": { "type": "number" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "slug", "title", "shortDescription", "category", "categoryLabel", "targetAudience", "conditions", "dossier", "dossierCount", "executionMethod", "receptionPlace", "steps", "fee", "result", "legalBases", "faqs", "onlineServiceUrl", "isOfficial", "lastUpdated", "isHidden", "sortOrder", "updatedByUid", "updatedAt"]
+    },
+    "ArticleDocument": {
+      "title": "ArticleDocument",
+      "description": "Public propaganda article or official CSGT announcement with optional attachments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 260 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "excerpt": { "type": "string", "maxLength": 1000 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 40000 },
+        "status": { "type": "string", "enum": ["draft", "published"] },
+        "isPinned": { "type": "boolean" },
+        "images": { "type": "array" },
+        "attachments": { "type": "array" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorRank": { "type": "string", "maxLength": 100 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "publishedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "title", "category", "excerpt", "content", "status", "isPinned", "images", "attachments", "authorName", "authorRank", "authorUid", "createdAt", "updatedAt"]
+    },
+    "LegalDocumentRecord": {
+      "title": "LegalDocumentRecord",
+      "description": "Legal reference document (Law, Decree, Circular) with highlights and optional PDF link.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "number": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "type": { "type": "string", "enum": ["Luật", "Nghị định", "Thông tư", "Quyết định", "Tài liệu hướng dẫn"] },
+        "issuer": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "issueDate": { "type": "string", "maxLength": 40 },
+        "effectiveDate": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["Còn hiệu lực", "Đang cập nhật/xác minh", "Hết hiệu lực"] },
+        "summary": { "type": "string", "maxLength": 3000 },
+        "contentHighlights": { "type": "array" },
+        "pdfUrl": { "type": "string", "maxLength": 500 },
+        "downloadName": { "type": "string", "maxLength": 200 },
+        "attachmentFileId": { "type": "string", "maxLength": 128 },
+        "isPublic": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "number", "title", "type", "issuer", "issueDate", "effectiveDate", "status", "summary", "contentHighlights", "isPublic", "sortOrder", "updatedByUid", "updatedAt"]
+    },
+    "FaqRecord": {
+      "title": "FaqRecord",
+      "description": "Frequently asked question and official answer for citizens.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "question": { "type": "string", "minLength": 3, "maxLength": 600 },
+        "answer": { "type": "string", "minLength": 3, "maxLength": 5000 },
+        "relatedProcedureSlug": { "type": "string", "maxLength": 160 },
+        "isPublic": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "category", "question", "answer", "isPublic", "sortOrder", "updatedByUid", "updatedAt"]
+    },
+    "CitizenInquiryRecord": {
+      "title": "CitizenInquiryRecord",
+      "description": "Citizen question or feedback containing contact PII, strictly isolated to Admin/Staff reads.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ticketCode": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[A-Z0-9\\-]+$" },
+        "citizenName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "citizenPhone": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "citizenEmail": { "type": "string", "maxLength": 254 },
+        "question": { "type": "string", "minLength": 5, "maxLength": 2500 },
+        "answer": { "type": "string", "maxLength": 5000 },
+        "status": { "type": "string", "enum": ["pending", "answered"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ticketCode", "citizenName", "citizenPhone", "citizenEmail", "question", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLogRecord": {
+      "title": "AuditLogRecord",
+      "description": "Immutable administrative change history entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "timestamp": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "target": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "details": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "timestamp", "userName", "userUid", "action", "target", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUserRecord" },
+      "description": "Authorized admin UID registry."
+    },
+    "/officers/{officerId}": {
+      "schema": { "$ref": "#/entities/OfficerRecord" },
+      "description": "Officer access roles and display profiles (PII-isolated)."
+    },
+    "/portal_config/{configId}": {
+      "schema": { "$ref": "#/entities/PortalConfigDocument" },
+      "description": "Portal branding, hotline 0236.3821.306, addresses, and wizard configuration."
+    },
+    "/procedures/{procedureId}": {
+      "schema": { "$ref": "#/entities/ProcedureDocument" },
+      "description": "Driver license procedures (Thông tư 108 compliant)."
+    },
+    "/articles/{articleId}": {
+      "schema": { "$ref": "#/entities/ArticleDocument" },
+      "description": "Propaganda articles and notices (drafts hidden from public)."
+    },
+    "/legal_docs/{docId}": {
+      "schema": { "$ref": "#/entities/LegalDocumentRecord" },
+      "description": "Official legal documents and PDF references."
+    },
+    "/faqs/{faqId}": {
+      "schema": { "$ref": "#/entities/FaqRecord" },
+      "description": "Citizen FAQ knowledge base."
+    },
+    "/citizen_inquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/CitizenInquiryRecord" },
+      "description": "Citizen submitted inquiries containing phone/email PII."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogRecord" },
+      "description": "Immutable admin audit trail."
+    }
+  }
+}

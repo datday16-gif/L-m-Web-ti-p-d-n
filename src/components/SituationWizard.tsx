@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { 
   Award, 
   RefreshCw, 
@@ -10,16 +10,23 @@ import {
   ArrowRight, 
   RotateCcw,
   Compass,
-  FileCheck
+  FileCheck,
+  Share2,
 } from 'lucide-react';
 import { OverdueCalculator } from './OverdueCalculator';
 import type { PageBannerCopy, PortalWizardConfig } from '../types';
 import { DEFAULT_PORTAL_CONFIG } from '../data/portalConfigDefaults';
+import { copyShareLink } from '../utils/shareLink';
+import { useToast } from './ToastProvider';
+import { CSGT_IMAGES } from '../utils/csgtImages';
 
 interface SituationWizardProps {
   onSelectProcedure: (slug: string) => void;
   bannerConfig?: PageBannerCopy;
   wizardConfig?: PortalWizardConfig;
+  initialOpenOverdue?: boolean;
+  overdueTriggerNonce?: number;
+  onSelectOverdueMode?: (active: boolean) => void;
 }
 
 function resolveSituationIcon(id: string) {
@@ -49,26 +56,91 @@ export const SituationWizard: React.FC<SituationWizardProps> = ({
   onSelectProcedure,
   bannerConfig = DEFAULT_PORTAL_CONFIG.pageBanners.wizard,
   wizardConfig = DEFAULT_PORTAL_CONFIG.wizard,
+  initialOpenOverdue = false,
+  overdueTriggerNonce = 0,
+  onSelectOverdueMode,
 }) => {
-  const [selectedCase, setSelectedCase] = useState<string | null>(null);
+  const { showToast } = useToast();
   const situationalCases = wizardConfig.cases;
+  const overdueCaseId =
+    situationalCases.find((c) => c.isOverdueCalculator)?.id || 'da_het_han';
+
+  const [selectedCase, setSelectedCase] = useState<string | null>(
+    initialOpenOverdue ? overdueCaseId : null
+  );
+  const overdueSectionRef = useRef<HTMLDivElement>(null);
+  const lastHandledNonceRef = useRef<number>(0);
+  const prevInitialOpenOverdueRef = useRef<boolean>(initialOpenOverdue);
+
   const activeCase = situationalCases.find((c) => c.id === selectedCase);
+
+  useEffect(() => {
+    let scrollTimer: number | undefined;
+
+    if (initialOpenOverdue && overdueTriggerNonce > 0 && overdueTriggerNonce !== lastHandledNonceRef.current) {
+      lastHandledNonceRef.current = overdueTriggerNonce;
+      setSelectedCase(overdueCaseId);
+      scrollTimer = window.setTimeout(() => {
+        overdueSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 80);
+    } else if (prevInitialOpenOverdueRef.current && !initialOpenOverdue) {
+      setSelectedCase(null);
+    }
+
+    prevInitialOpenOverdueRef.current = initialOpenOverdue;
+
+    return () => {
+      if (scrollTimer !== undefined) {
+        window.clearTimeout(scrollTimer);
+      }
+    };
+  }, [initialOpenOverdue, overdueTriggerNonce, overdueCaseId]);
+
+  const handleChooseCase = (itemId: string, isOverdue?: boolean) => {
+    setSelectedCase(itemId);
+    onSelectOverdueMode?.(Boolean(isOverdue));
+  };
+
+  const handleResetCase = () => {
+    setSelectedCase(null);
+    onSelectOverdueMode?.(false);
+  };
 
   return (
     <div className="space-y-8 animate-fadeIn">
       {/* Introduction Card */}
-      <div className="bg-gradient-to-r from-[#0b1e3d] via-[#0f2b5c] to-[#8b151b] text-white rounded-2xl p-6 sm:p-8 shadow-xs border-b-4 border-amber-400">
-        <div className="max-w-3xl space-y-3">
-          <div className="inline-flex items-center gap-2 px-3 py-1 bg-[#991b1b] border border-amber-400/50 text-amber-300 rounded-full text-xs font-bold uppercase tracking-wider">
-            <Compass className="w-3.5 h-3.5" />
-            <span>{bannerConfig.badge}</span>
+      <div className="relative overflow-hidden bg-[#0b1e3d] text-white rounded-2xl p-6 sm:p-8 shadow-xs border-b-4 border-amber-400">
+        <img
+          src={CSGT_IMAGES.theoryRoom}
+          alt="Phòng sát hạch lý thuyết – Đội sát hạch cấp GPLX Phòng CSGT Đà Nẵng"
+          className="absolute inset-0 w-full h-full object-cover object-center opacity-30 pointer-events-none select-none"
+          referrerPolicy="no-referrer"
+        />
+        <div
+          className="absolute inset-0 bg-gradient-to-r from-[#0b1e3d]/92 via-[#0f2b5c]/85 to-[#8b151b]/80 pointer-events-none"
+          aria-hidden="true"
+        />
+        <div className="relative flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div className="max-w-3xl space-y-3">
+            <div className="inline-flex items-center gap-2 px-3 py-1 bg-[#991b1b] border border-amber-400/50 text-amber-300 rounded-full text-xs font-bold uppercase tracking-wider">
+              <Compass className="w-3.5 h-3.5" />
+              <span>{bannerConfig.badge}</span>
+            </div>
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+              {bannerConfig.title} <span className="text-amber-300">{bannerConfig.titleHighlight}</span>
+            </h2>
+            <p className="text-blue-50 text-xs sm:text-sm leading-relaxed">
+              {bannerConfig.description}
+            </p>
           </div>
-          <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
-            {bannerConfig.title} <span className="text-amber-300">{bannerConfig.titleHighlight}</span>
-          </h2>
-          <p className="text-blue-50 text-xs sm:text-sm leading-relaxed">
-            {bannerConfig.description}
-          </p>
+          <button
+            type="button"
+            onClick={() => copyShareLink('/tra-cuu', 'mục Tra cứu theo tình huống', showToast)}
+            className="self-start md:self-auto px-3.5 py-2 bg-white/10 hover:bg-white/20 text-amber-200 border border-amber-300/40 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            <span>Sao chép link tra cứu</span>
+          </button>
         </div>
       </div>
 
@@ -81,7 +153,7 @@ export const SituationWizard: React.FC<SituationWizardProps> = ({
           return (
             <button
               key={item.id}
-              onClick={() => setSelectedCase(item.id)}
+              onClick={() => handleChooseCase(item.id, item.isOverdueCalculator)}
               className={`p-5 rounded-xl border text-left transition-all duration-200 flex flex-col justify-between group cursor-pointer ${
                 isSelected
                   ? 'bg-blue-50/60 border-blue-800 ring-2 ring-blue-800 shadow-md'
@@ -125,7 +197,11 @@ export const SituationWizard: React.FC<SituationWizardProps> = ({
 
       {/* Detail Action Container Based on Selection */}
       {selectedCase && activeCase && (
-        <div className="pt-2 animate-fadeIn">
+        <div
+          ref={overdueSectionRef}
+          id={activeCase.isOverdueCalculator ? 'tinh-gplx-qua-han' : undefined}
+          className={`pt-2 animate-fadeIn ${activeCase.isOverdueCalculator ? 'scroll-mt-28' : ''}`}
+        >
           {activeCase.isOverdueCalculator ? (
             <div className="space-y-4">
               <div className="bg-amber-50 border border-amber-300 p-4 rounded-xl flex items-center justify-between">
@@ -134,7 +210,7 @@ export const SituationWizard: React.FC<SituationWizardProps> = ({
                   <span>Trường hợp GPLX đã hết hạn: Hệ thống kích hoạt công cụ tính toán ngày chính xác dưới đây:</span>
                 </div>
                 <button
-                  onClick={() => setSelectedCase(null)}
+                  onClick={handleResetCase}
                   className="text-xs text-amber-800 hover:text-amber-950 underline font-medium cursor-pointer"
                 >
                   Chọn trường hợp khác
@@ -163,7 +239,7 @@ export const SituationWizard: React.FC<SituationWizardProps> = ({
 
                 <div className="flex flex-col sm:flex-row gap-3 w-full md:w-auto">
                   <button
-                    onClick={() => setSelectedCase(null)}
+                    onClick={handleResetCase}
                     className="px-4 py-3 border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-medium rounded-xl transition-colors cursor-pointer text-center"
                   >
                     Chọn lại

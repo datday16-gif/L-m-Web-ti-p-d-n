@@ -1,40 +1,74 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Scale, 
   Search, 
-  Filter, 
   Calendar, 
   Building2, 
   Download, 
   FileText, 
   Eye, 
   CheckCircle2, 
-  AlertCircle,
-  ExternalLink,
+  Share2,
   X
 } from 'lucide-react';
 import { LegalDocument, PageBannerCopy } from '../types';
 import { DEFAULT_PORTAL_CONFIG } from '../data/portalConfigDefaults';
+import { copyShareLink } from '../utils/shareLink';
+import { useToast } from './ToastProvider';
+import { CSGT_IMAGES } from '../utils/csgtImages';
 
 interface LegalDocumentsProps {
   documents: LegalDocument[];
   initialDocNumber?: string | null;
+  onSelectDocNumber?: (docNumber: string | null) => void;
   bannerConfig?: PageBannerCopy;
 }
 
 export const LegalDocuments: React.FC<LegalDocumentsProps> = ({
   documents,
   initialDocNumber,
+  onSelectDocNumber,
   bannerConfig = DEFAULT_PORTAL_CONFIG.pageBanners.legal,
 }) => {
+  const { showToast } = useToast();
   const [selectedType, setSelectedType] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [viewingDoc, setViewingDoc] = useState<LegalDocument | null>(() => {
     if (initialDocNumber) {
-      return documents.find((d) => d.number.includes(initialDocNumber)) || null;
+      return (
+        documents.find(
+          (d) =>
+            d.number === initialDocNumber ||
+            d.number.toLowerCase().includes(initialDocNumber.toLowerCase())
+        ) || null
+      );
     }
     return null;
   });
+
+  useEffect(() => {
+    if (!initialDocNumber) {
+      setViewingDoc(null);
+      return;
+    }
+    const matched =
+      documents.find(
+        (d) =>
+          d.number === initialDocNumber ||
+          d.number.toLowerCase().includes(initialDocNumber.toLowerCase())
+      ) || null;
+    setViewingDoc(matched);
+  }, [initialDocNumber, documents]);
+
+  const openDocModal = (doc: LegalDocument) => {
+    setViewingDoc(doc);
+    onSelectDocNumber?.(doc.number);
+  };
+
+  const closeDocModal = () => {
+    setViewingDoc(null);
+    onSelectDocNumber?.(null);
+  };
 
   const categories = [
     { id: 'all', label: 'Tất cả văn bản' },
@@ -83,18 +117,38 @@ export const LegalDocuments: React.FC<LegalDocumentsProps> = ({
   return (
     <div className="space-y-8 animate-fadeIn max-w-6xl mx-auto">
       {/* Header Banner */}
-      <div className="bg-gradient-to-r from-[#0b1e3d] via-[#0f2b5c] to-[#8b151b] text-white p-6 sm:p-8 rounded-2xl shadow-xs border-b-4 border-amber-400">
-        <div className="max-w-3xl space-y-2">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#991b1b] border border-amber-400/50 text-amber-300 rounded-full text-xs font-bold uppercase tracking-wider">
-            <Scale className="w-3.5 h-3.5" />
-            <span>{bannerConfig.badge}</span>
+      <div className="relative overflow-hidden bg-[#0b1e3d] text-white p-6 sm:p-8 rounded-2xl shadow-xs border-b-4 border-amber-400">
+        <img
+          src={CSGT_IMAGES.cardHandover}
+          alt="Trả kết quả GPLX – Đội sát hạch cấp GPLX Phòng CSGT Đà Nẵng"
+          className="absolute inset-0 w-full h-full object-cover object-center opacity-30 pointer-events-none select-none"
+          referrerPolicy="no-referrer"
+        />
+        <div
+          className="absolute inset-0 bg-gradient-to-r from-[#0b1e3d]/92 via-[#0f2b5c]/85 to-[#8b151b]/80 pointer-events-none"
+          aria-hidden="true"
+        />
+        <div className="relative flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div className="max-w-3xl space-y-2">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#991b1b] border border-amber-400/50 text-amber-300 rounded-full text-xs font-bold uppercase tracking-wider">
+              <Scale className="w-3.5 h-3.5" />
+              <span>{bannerConfig.badge}</span>
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+              {bannerConfig.title} <span className="text-amber-300">{bannerConfig.titleHighlight}</span>
+            </h1>
+            <p className="text-xs sm:text-sm text-blue-50 leading-relaxed font-normal">
+              {bannerConfig.description}
+            </p>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
-            {bannerConfig.title} <span className="text-amber-300">{bannerConfig.titleHighlight}</span>
-          </h1>
-          <p className="text-xs sm:text-sm text-blue-50 leading-relaxed font-normal">
-            {bannerConfig.description}
-          </p>
+          <button
+            type="button"
+            onClick={() => copyShareLink('/van-ban', 'mục Văn bản pháp luật', showToast)}
+            className="self-start md:self-auto px-3.5 py-2 bg-white/10 hover:bg-white/20 text-amber-200 border border-amber-300/40 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            <span>Sao chép link mục này</span>
+          </button>
         </div>
       </div>
 
@@ -181,9 +235,26 @@ export const LegalDocuments: React.FC<LegalDocumentsProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0 pt-2 sm:pt-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0 pt-2 sm:pt-0">
                   <button
-                    onClick={() => setViewingDoc(doc)}
+                    type="button"
+                    onClick={() =>
+                      copyShareLink(
+                        `/van-ban/${encodeURIComponent(doc.number)}`,
+                        doc.number,
+                        showToast
+                      )
+                    }
+                    className="px-3 py-2 bg-slate-100 hover:bg-blue-50 text-[#0f2b5c] text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
+                    title="Sao chép link tuyên truyền văn bản"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>Link</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openDocModal(doc)}
                     className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
                     <Eye className="w-3.5 h-3.5 text-slate-600" />
@@ -191,6 +262,7 @@ export const LegalDocuments: React.FC<LegalDocumentsProps> = ({
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => handleDownload(doc)}
                     className="px-3.5 py-2 bg-[#0f2b5c] hover:bg-[#163b7d] text-white text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
                     title="Tải văn bản trích xuất"
@@ -212,7 +284,10 @@ export const LegalDocuments: React.FC<LegalDocumentsProps> = ({
 
       {/* Document Detail Full View Modal */}
       {viewingDoc && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-fadeIn">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-fadeIn"
+          onClick={closeDocModal}
+        >
           <div 
             className="bg-white w-full max-w-3xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[85vh]"
             onClick={(e) => e.stopPropagation()}
@@ -232,8 +307,9 @@ export const LegalDocuments: React.FC<LegalDocumentsProps> = ({
               </div>
 
               <button
-                onClick={() => setViewingDoc(null)}
-                className="p-1.5 text-slate-300 hover:text-white rounded-lg hover:bg-white/10"
+                type="button"
+                onClick={closeDocModal}
+                className="p-1.5 text-slate-300 hover:text-white rounded-lg hover:bg-white/10 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -275,20 +351,36 @@ export const LegalDocuments: React.FC<LegalDocumentsProps> = ({
             </div>
 
             {/* Modal Footer */}
-            <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+            <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <span className="text-[11px] text-slate-500 font-mono">
                 Tình trạng: {viewingDoc.status}
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
-                  onClick={() => setViewingDoc(null)}
-                  className="px-4 py-2 border border-slate-300 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  type="button"
+                  onClick={() =>
+                    copyShareLink(
+                      `/van-ban/${encodeURIComponent(viewingDoc.number)}`,
+                      viewingDoc.number,
+                      showToast
+                    )
+                  }
+                  className="px-3.5 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-[#0f2b5c] hover:bg-blue-50 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Sao chép link văn bản</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={closeDocModal}
+                  className="px-4 py-2 border border-slate-300 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
                 >
                   Đóng
                 </button>
                 <button
+                  type="button"
                   onClick={() => handleDownload(viewingDoc)}
-                  className="px-4 py-2 bg-[#0f2b5c] hover:bg-[#163b7d] text-white text-xs font-semibold rounded-lg flex items-center gap-1.5"
+                  className="px-4 py-2 bg-[#0f2b5c] hover:bg-[#163b7d] text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Tải văn bản</span>

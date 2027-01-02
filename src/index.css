@@ -20,3 +20,34 @@
     page-break-after: always;
   }
 }
+
+@keyframes csgt-marquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.csgt-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: csgt-marquee 32s linear infinite;
+  will-change: transform;
+}
+
+.csgt-marquee-wrap:hover .csgt-marquee-track,
+.csgt-marquee-wrap:focus-within .csgt-marquee-track {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .csgt-marquee-track {
+    animation: none;
+    transform: none;
+    flex-wrap: wrap;
+    width: auto;
+  }
+}
+
